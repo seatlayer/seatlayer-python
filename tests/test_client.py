@@ -183,7 +183,7 @@ class TestRequests:
         sdk.events.list_ticket_releases("ev/a")
         sdk.events.update_ticket_releases(
             "ev/a",
-            [{"name": "Early", "price": 2500, "action": "buy"}],
+            [{"name": "Early", "price": 12.5, "action": "buy"}],
         )
         sdk.events.close_ticket_release("ev/a", "rel/a")
 
@@ -194,7 +194,7 @@ class TestRequests:
         assert calls[1].full_url.endswith("/v1/events/ev%2Fa/releases")
         assert calls[2].method == "PUT"
         assert json.loads(calls[2].data) == {
-            "releases": [{"name": "Early", "price": 2500, "action": "buy"}]
+            "releases": [{"name": "Early", "price": 12.5, "action": "buy"}]
         }
         assert calls[2].get_header("Idempotency-key") is None
         assert calls[3].method == "POST"
@@ -871,12 +871,19 @@ class TestWireContracts:
         sdk.webhooks.create("https://hooks.example/seatlayer", names)
         assert json.loads(calls[0].data)["events"] == names
 
-    def test_webhooks_reject_unknown_enums_before_transport(self) -> None:
+    def test_webhooks_accept_an_event_name_newer_than_the_sdk(self) -> None:
+        sdk, calls = make_client([
+            {"status": 201, "body": {"sub": {}, "secret": "whsec_once"}},
+            {"status": 200, "body": {"sub": {}}},
+        ])
+        sdk.webhooks.create("https://hooks.example/seatlayer", ["event.next_year"])
+        sdk.webhooks.update("wh_1", events=["event.next_year"])
+        assert [json.loads(call.data)["events"] for call in calls] == [["event.next_year"]] * 2
+
+    def test_webhooks_reject_bad_values_before_transport(self) -> None:
         sdk, calls = make_client([])
-        with pytest.raises(ValueError, match="supported SeatLayer webhook event names"):
-            sdk.webhooks.create(
-                "https://hooks.example/seatlayer", ["booking.created"]  # type: ignore[list-item]
-            )
+        with pytest.raises(ValueError, match="at least one SeatLayer webhook event"):
+            sdk.webhooks.create("https://hooks.example/seatlayer", [])
         with pytest.raises(ValueError, match="status must be"):
             sdk.webhooks.list_deliveries(
                 "wh_1", status="pending"  # type: ignore[arg-type]

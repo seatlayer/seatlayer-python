@@ -255,6 +255,48 @@ seatlayer.inventory.book_best_available(event_key, qty=2, booking_ref="phone-118
 seatlayer.inventory.box_office_book(event_key, labels=["A-1", "A-2"], booking_ref="comp-14")
 ```
 
+## Guest lists and prices
+
+Put named guests on an event and give each one a personal link to choose their seats.
+`seatlayer.guests` adds them one by one, from a file or from a tool that sends you rows, gives them
+seats, and tells you what changed. The event says who may book: `guests` (only the people on its
+list) or `both` (guests choose first, then everyone), with SeatLayer checkout or free bookings.
+
+```python
+event = seatlayer.events.create(
+    chart_id,
+    name="Members evening",
+    booking_mode="free",
+    who_can_book="guests",
+)["meta"]
+
+seatlayer.guests.add_event_guests(
+    event["key"],
+    [{"name": "Sarah", "email": "sarah@example.com", "seatsAllowed": 2}],
+    send="email",   # SeatLayer emails each new guest their link
+)
+
+chosen = seatlayer.guests.list_event_guests(event["key"], status="chosen")["guests"]
+```
+
+Change what an event's tickets cost, or give single seats their own price. The revision you last
+read stops two writers overwriting each other.
+
+```python
+pricing = seatlayer.events.retrieve_event_pricing(event_key)
+seatlayer.events.update_event_pricing(
+    event_key,
+    expected_revision=pricing["revision"],
+    categories=[{"key": "stalls", "price": 45}, {"key": "balcony", "price": 30}],   # every category, once
+)
+```
+
+`seatlayer.events` also has group discounts (`replace_event_group_discounts`), group bookings
+(`update_event_group_bookings`), and the tickets scanned at the door (`list_event_check_ins`).
+`inventory.list_booking_changes` lists each new booking and cancellation once, and
+`inventory.put_up_for_resale` puts a booked seat back on the market.
+`customers.create_customer_handoff` signs your own members in to their SeatLayer pages.
+
 ## Private and partner sales
 
 Channels split event inventory into explicit allocations. A channel id is
@@ -351,6 +393,8 @@ The full set, all opt-in:
 | `event:door:view` | Read the door list |
 | `event:door:checkin` | Check tickets in and out |
 | `event:boxoffice` | Use SeatLayer's box office screen |
+| `event:categories:manage` | Change which category (ticket type) seats sell as, for this event only |
+| `event:tables:manage` | Change whether a free table is sold whole or by the seat, for this event only |
 
 The two `event:channels:*` capabilities are **not** in the default (a token minted before sales
 channels existed must not silently acquire channel authority), so ask for them explicitly if the
@@ -376,8 +420,8 @@ For safe-mode embeds, pass `mode="safe"` with `safe_mode_options`; feature polic
 
 Subscription responses use the API envelopes exactly: `list()` returns `{"subs": [...]}`,
 `create()` returns `{"sub": ..., "secret": ...}` (the secret is shown once), and `update()`
-returns `{"sub": ...}`. `WebhookEventName` lists every event name this version accepts, including
-`season.block.ready` and `season.block.released`.
+returns `{"sub": ...}`. `WebhookEventName` lists the event names this version
+knows. A name that is newer than your version works too: pass it as a string.
 
 Verify every delivery against the **raw** body. Re-serialising it changes the bytes and
 verification will fail.
@@ -386,22 +430,21 @@ verification will fail.
 import os
 
 from flask import request
-from seatlayer import verify_webhook, WebhookVerificationError
+from seatlayer import verify_timed_webhook, WebhookVerificationError
 
 @app.post("/webhooks/seatlayer")
 def seatlayer_webhook():
     try:
-        event = verify_webhook(
+        event = verify_timed_webhook(
             request.get_data(),                                 # raw bytes, not request.json
-            request.headers.get("X-SeatLayer-Signature"),
+            request.headers.get("X-SeatLayer-Timed-Signature"),
             os.environ["SEATLAYER_WEBHOOK_SECRET"],
         )
     except WebhookVerificationError:
-        return "", 400
+        return "", 401
 
-    # The signed body carries `at`, but nothing enforces a freshness window, so
-    # a captured delivery stays valid indefinitely. Deduplicate on occurrenceId:
-    # this is your replay protection, not an optimisation.
+    # SeatLayer sends an event again when your endpoint did not answer, so
+    # ignore an occurrenceId you have already handled.
     if already_processed(event["occurrenceId"]):
         return "", 200
 
@@ -410,6 +453,11 @@ def seatlayer_webhook():
 ```
 
 Django: pass `request.body`. FastAPI: pass `await request.body()`.
+
+`verify_timed_webhook` refuses a delivery signed more than five minutes ago, so a captured one
+cannot be sent to you again later. Set another limit with `tolerance_seconds`. `verify_webhook`
+still checks the older `X-SeatLayer-Signature` header, which has no time in it.
+`webhooks.send_test(webhook_id)` sends a test delivery to your address and returns what it answered.
 
 ## Errors
 
@@ -435,7 +483,7 @@ requests.
 
 ## Reliability
 
-**Retries and idempotency.** Reads retry 408, 429 and 5xx responses with backoff. Forty-three
+**Retries and idempotency.** Reads retry 408, 429 and 5xx responses with backoff. Forty-nine
 mutations opt into exact header replay: `charts.create`, `charts.copy`,
 `templates.instantiate_template`, `events.create`, `workspaces.create`,
 `performance_groups.create`; on `seasons`, `create_season`, `update_season`, `delete_season`,
@@ -449,9 +497,11 @@ mutations opt into exact header replay: `charts.create`, `charts.copy`,
 `cancel_season_order_date`, `refund_season_performance`, `release_season_lapsed_offers`, `create_season_renewal_checkout`, `set_aside_season_block`,
 and `release_season_block`;
 `holders.update_holder`, `holders.create_holder_transfer`, `holders.create_holder_return`, and
-`holders.create_holder_renewal_checkout`; `orders.refund_event_order` and `orders.cancel_event_order`; and
+`holders.create_holder_renewal_checkout`; `orders.refund_event_order` and `orders.cancel_event_order`;
 `event_series.create_event_series`, `event_series.add_event_series_dates`, and
-`event_series.update_event_series`. The SDK generates one `Idempotency-Key` (or uses yours) and
+`event_series.update_event_series`; `events.copy`; and `guests.add_event_guests`,
+`guests.import_event_guests`, `guests.send_event_guest_links`, `guests.remind_event_guests`, and
+`guests.give_event_guests_to_partner`. The SDK generates one `Idempotency-Key` (or uses yours) and
 reuses it for every attempt. All remaining SDK mutations are sent once; some have a server-side domain idempotency
 contract, but the SDK does not retry them automatically.
 
@@ -463,7 +513,7 @@ reconcile an unknown outcome before trying again.
 ```python
 SeatLayer(
     os.environ["SEATLAYER_SECRET_KEY"],
-    max_retries=3,   # attempts for reads and the 43 exact-header-replay mutations
+    max_retries=3,   # attempts for reads and the 49 exact-header-replay mutations
     timeout=30.0,    # seconds, per attempt
 )
 ```
@@ -485,19 +535,24 @@ holder, order, renewal, occurrence, reporting, export, outbox, and support opera
 
 | Resource | Methods |
 | --- | --- |
-| `charts` | `list` `list_all` `create` `retrieve` `update` `delete` `copy` `archive` `unarchive` `publish` |
+| `charts` | `list` `list_all` `create` `retrieve` `update` `delete` `copy` `archive` `unarchive` `publish` `create_panorama_manifest_job` `retrieve_panorama_manifest_job` |
 | `templates` | `instantiate_template` |
-| `events` | `list` `list_all` `create` `retrieve` `retrieve_configuration_binding` `update_configuration_binding` `update` `delete` `update_poster` `delete_poster` `update_chart` `close` `reopen` `archive` `list_ticket_releases` `update_ticket_releases` `close_ticket_release` `retrieve_hold_ttl` `update_hold_ttl` `retrieve_report` `retrieve_log` `retrieve_event_buyer_checkout` `replace_event_buyer_checkout` `retrieve_event_payment_gateway` `replace_event_payment_gateway` `retrieve_event_sales_readiness` `preflight_event_sales` `transition_event_sales` `retrieve_event_booking_fee` `replace_event_booking_fee` `list_event_discount_codes` `create_event_discount_code` `update_event_discount_code` `end_event_discount_code` `delete_event_discount_code` |
-| `inventory` | `hold` `hold_best_available` `book_best_available` `extend_hold` `retrieve_hold` `release` `book` `box_office_book` `unbook` `list_bookings` `retrieve_booking` `block` `unblock` `unblock_all` `retrieve_availability` `update_availability` |
+| `events` | `list` `list_all` `create` `retrieve` `retrieve_configuration_binding` `update_configuration_binding` `update` `delete` `update_poster` `delete_poster` `update_chart` `close` `reopen` `archive` `list_ticket_releases` `update_ticket_releases` `close_ticket_release` `retrieve_hold_ttl` `update_hold_ttl` `retrieve_report` `retrieve_log` `retrieve_event_buyer_checkout` `replace_event_buyer_checkout` `retrieve_event_payment_gateway` `replace_event_payment_gateway` `retrieve_event_sales_readiness` `preflight_event_sales` `transition_event_sales` `retrieve_event_booking_fee` `replace_event_booking_fee` `list_event_discount_codes` `create_event_discount_code` `update_event_discount_code` `end_event_discount_code` `delete_event_discount_code` `unarchive` `end` `copy` `retrieve_event_pricing` `update_event_pricing` `list_seat_prices` `update_seat_prices` `delete_seat_prices` `list_event_group_discounts` `replace_event_group_discounts` `retrieve_event_group_bookings` `update_event_group_bookings` `list_event_groups` `send_group_leader_link` `list_event_check_ins` |
+| `guests` | `add_event_guests` `list_event_guests` `retrieve_event_guest` `update_event_guest` `delete_event_guest` `rotate_event_guest_link` `import_event_guests` `retrieve_event_guest_summary` `export_event_guests_csv` `retrieve_event_guest_groups` `replace_event_guest_groups` `create_event_guest_party` `update_event_guest_party` `delete_event_guest_party` `delete_event_guest_party_member` `send_event_guest_links` `remind_event_guests` `release_event_guest_seats` `replace_event_guest_seats` `give_event_guest_seats` `give_event_guests_best_seats` `give_event_guests_to_partner` `list_event_guest_history` `list_event_guest_sources` `create_event_guest_source` `update_event_guest_source` `delete_event_guest_source` `retrieve_event_guest_source_sample` `rotate_event_guest_source_hook` `list_guest_events` |
+| `inventory` | `hold` `hold_best_available` `book_best_available` `extend_hold` `retrieve_hold` `release` `book` `box_office_book` `unbook` `list_bookings` `retrieve_booking` `block` `unblock` `unblock_all` `retrieve_availability` `update_availability` `block_best_available` `put_up_for_resale` `remove_from_resale` `list_resale_listings` `retrieve_resale_summary` `list_booking_changes` |
 | `channels` | `list_channels` `create_channel` `update_channel` `update_assignments` `list_allocation` `retrieve_access_preview` `retrieve_report` `pause` `unpause` `archive` `create_buyer_access_session` `list_buyer_access_sessions` `revoke_buyer_access_session` `create_access_link` `list_access_links` `rotate_access_link` `revoke_access_link` |
 | `sessions` | `create_manage_session` `revoke_manage_session` `create_designer_session` `revoke_designer_session` |
-| `webhooks` | `list` `create` `update` `delete` `list_deliveries` |
+| `webhooks` | `list` `create` `update` `delete` `list_deliveries` `send_test` `rotate_secret` `replay_delivery` |
 | `workspaces` | `list` `create` `retrieve` `update` |
-| `performance_groups` | `list` `create` `retrieve` `delete` `activate` `close` `retrieve_lifecycle` `create_buyer_access_session` `list_buyer_access_sessions` `revoke_buyer_access_session` `retrieve_hold` `book_hold` `retrieve_booking` |
+| `performance_groups` | `list` `create` `retrieve` `delete` `activate` `close` `retrieve_lifecycle` `create_buyer_access_session` `list_buyer_access_sessions` `revoke_buyer_access_session` `retrieve_hold` `book_hold` `retrieve_booking` `update` |
 | `seasons` | 90 operations for catalogue and Plan lifecycle, performances, package prices, sales windows, checkout tests, buyer access and booking, holder imports, holders, season orders, renewals, hosted renewals and renewal checkouts, occurrence amendments, returns and reclaims, bulk refunds, lapsed offer release and jobs, reports, CSV exports, audit, outbox, and support export |
 | `holders` | `list_customers` `retrieve_holder` `update_holder` `revoke_holder_sessions` `list_holder_seasons` `list_holder_tickets` `retrieve_holder_ticket` `create_holder_transfer` `list_holder_transfers` `cancel_holder_transfer` `accept_holder_transfer` `create_holder_return` `create_holder_renewal_checkout` `decline_holder_renewal_offer` |
+| `customers` | `create_customer_handoff` `revoke_customer_handoffs` |
 | `orders` | `list_orders` `retrieve_order` `list_order_tickets` `list_event_orders` `retrieve_event_order` `export_event_orders_csv` `refund_event_order` `cancel_event_order` `resend_event_order_tickets` |
 | `event_series` | `create_event_series` `list_event_series` `retrieve_event_series` `add_event_series_dates` `update_event_series` |
+
+The client itself has `retrieve_me()`, which checks the key and reads what it belongs to, and
+`ready()`.
 
 Full reference: [SeatLayer server API events](https://docs.seatlayer.io/server-api/events/)
 

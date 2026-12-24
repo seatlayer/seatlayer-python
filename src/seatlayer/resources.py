@@ -7,15 +7,17 @@ call is named the same thing in every SeatLayer server SDK.
 from __future__ import annotations
 
 from collections.abc import Iterable, Iterator, Sequence
-from typing import Any, Literal, cast, get_args
+from typing import Any, Literal, cast
 
 from .http import HttpClient, quote
 from .types import (
     AccessLinkList,
     AccessLinkReveal,
     AccessLinkRevokeResult,
+    ChannelPriceOverride,
     DesignerSafeModeOptionsInput,
     DesignerSessionEnvelope,
+    DiscountCodeTicketType,
     EventConfigurationBinding,
     EventConfigurationRef,
     EventLogPage,
@@ -32,6 +34,7 @@ from .types import (
     WebhookEnvelope,
     WebhookEventName,
     WebhookList,
+    WebhookTestEnvelope,
 )
 
 EventHostingRegion = Literal[
@@ -253,6 +256,29 @@ class Charts:
         """Publish the draft. Events can only be created from a published chart."""
         return self._http.post(f"/v1/charts/{quote(chart_id)}/publish")
 
+    def create_panorama_manifest_job(
+        self,
+        chart_id: str,
+        text: str,
+        format: str,
+        expected_updated_at: int,
+    ) -> Any:
+        """Start a job that adds seat-view panoramas to a chart draft from a CSV or JSON manifest.
+
+        Sending the same manifest again for the same draft answers the job that is already
+        there. Sent once.
+
+        ``format`` is ``"csv"`` or ``"json"``.
+        """
+        return self._http.post(
+            f"/v1/charts/{quote(chart_id)}/panorama-manifests",
+            body={"text": text, "format": format, "expectedUpdatedAt": expected_updated_at},
+        )
+
+    def retrieve_panorama_manifest_job(self, chart_id: str, job_id: str) -> Any:
+        """Read a panorama manifest job's state and rows."""
+        return self._http.get(f"/v1/charts/{quote(chart_id)}/panorama-manifests/{quote(job_id)}")
+
 
 class Templates:
     """Versioned catalog templates that can be instantiated as draft charts."""
@@ -359,13 +385,33 @@ class Events:
         poster_asset_id: str | None | _Unset = _UNSET,
         mode: Literal["live", "test"] | None = None,
         region: EventHostingRegion | None = None,
+        sales_close_at: int | str | None | _Unset = _UNSET,
+        auto_end_at: int | str | None | _Unset = _UNSET,
+        who_can_book: Literal["anyone", "guests", "both"] | None = None,
+        booking_mode: Literal["paid", "free"] | None = None,
+        buyer_checkout: Literal["seatlayer", "integrator"] | None = None,
     ) -> Any:
+        """Create an event from a chart.
+
+        ``buyer_checkout="seatlayer"`` lets SeatLayer checkout take the payment, and
+        ``booking_mode="free"`` makes bookings nobody pays for; either makes an event
+        that starts in setup, with sales closed. Without them your server books the
+        seats, and the event is live at once.
+        ``who_can_book`` is for guest lists: ``"guests"`` or ``"both"`` (guests first)
+        need one of those two, or the API answers
+        ``422 who_can_book_needs_seatlayer_checkout``.
+        ``sales_close_at`` and ``auto_end_at`` are epoch milliseconds or an ISO 8601
+        time with an offset.
+        """
         body: dict[str, Any] = {"chartId": chart_id}
         for key, value in (
             ("name", name),
             ("slug", slug),
             ("mode", mode),
             ("region", region),
+            ("whoCanBook", who_can_book),
+            ("bookingMode", booking_mode),
+            ("buyerCheckout", buyer_checkout),
         ):
             if value is not None:
                 body[key] = value
@@ -379,6 +425,8 @@ class Events:
             ("timezone", timezone),
             ("locale", locale),
             ("posterAssetId", poster_asset_id),
+            ("salesCloseAt", sales_close_at),
+            ("autoEndAt", auto_end_at),
         ):
             if nullable_value is not _UNSET:
                 body[nullable_key] = nullable_value
@@ -421,6 +469,20 @@ class Events:
         )
 
     def update(self, event_key: str, **fields: Any) -> Any:
+        """Change an event. Give the API's own field names; only these change.
+
+        For example ``update("gala", name="Gala", salesOpenAt="2027-01-15T10:00:00+01:00")``.
+        The fields are ``name``, ``description``, ``startsAt``, ``endsAt``, ``doorsAt``,
+        ``timezone``, ``venue``, ``currency``, ``locale`` and ``externalRef``; the sale
+        times ``salesOpenAt``, ``salesCloseAt`` and ``autoEndAt``; ``sectionStates``; the
+        limits ``maxTicketsPerOrder``, ``maxTicketsPerBuyer`` and ``membersOnly``; and for
+        guest lists ``whoCanBook``, ``seatChoice``, ``guestLinks``, ``parties``,
+        ``teamSeats``, ``guestDates`` and ``guestInstructions``. ``None`` clears a field
+        that can be empty.
+        ``expectedEventRevision`` refuses the change with
+        ``409 event_revision_conflict`` when someone else changed the event first.
+        ``notifyBuyers=True`` emails ticket holders about a new time or venue.
+        """
         return self._http.patch(f"/v1/events/{quote(event_key)}", body=fields)
 
     def delete(self, event_key: str) -> Any:
@@ -469,6 +531,48 @@ class Events:
 
     def archive(self, event_key: str) -> Any:
         return self._http.post(f"/v1/events/{quote(event_key)}/archive")
+
+    def unarchive(self, event_key: str) -> Any:
+        """Restore an archived event.
+
+        Buyer sales stay paused until you open them again. Sent once.
+        """
+        return self._http.post(f"/v1/events/{quote(event_key)}/unarchive")
+
+    def end(self, event_key: str) -> Any:
+        """End an event: no more sales anywhere, the box office included. Sent once."""
+        return self._http.post(f"/v1/events/{quote(event_key)}/end")
+
+    def copy(
+        self,
+        event_key: str,
+        name: str | None = None,
+        slug: str | None = None,
+        starts_at: int | None | _Unset = _UNSET,
+        copy_blocks: bool | None = None,
+        copy_channels: bool | None = None,
+        idempotency_key: str | None = None,
+    ) -> Any:
+        """Copy an event and its settings, and optionally its blocked seats and channels.
+
+        Retried safely with one Idempotency-Key.
+
+        Times are epoch milliseconds. Pass ``None`` for ``starts_at`` to leave the copy
+        without a start.
+        """
+        body = _fields((
+            ("name", name),
+            ("slug", slug),
+            ("copyBlocks", copy_blocks),
+            ("copyChannels", copy_channels),
+        ), (
+            ("startsAt", starts_at),
+        ))
+        return self._http.post_with_header_replay(
+            f"/v1/events/{quote(event_key)}/duplicate",
+            body=body or None,
+            idempotency_key=idempotency_key,
+        )
 
     def list_ticket_releases(self, event_key: str) -> TicketReleaseList:
         return cast(
@@ -603,12 +707,23 @@ class Events:
         """Retrieve an event's booking fee."""
         return self._http.get(f"/v1/events/{quote(event_key)}/booking-fee")
 
-    def replace_event_booking_fee(self, event_key: str, booking_fee_minor: int | None) -> Any:
-        """Set an event's booking fee in minor units, or pass ``None`` to clear it."""
-        return self._http.put(
-            f"/v1/events/{quote(event_key)}/booking-fee",
-            body={"bookingFeeMinor": booking_fee_minor},
-        )
+    def replace_event_booking_fee(
+        self,
+        event_key: str,
+        booking_fee_minor: int | None,
+        booking_fee_rule: dict[str, Any] | None | _Unset = _UNSET,
+    ) -> Any:
+        """Set an event's booking fee in minor units, or pass ``None`` to clear it.
+
+        ``booking_fee_rule`` makes the fee depend on the price or the ticket type:
+        ``{"percentBp": 500, "lowestMinor": 150, "highestMinor": 600, "types": [...]}``,
+        every part optional (500 is 5%). ``booking_fee_minor`` is then the fixed part.
+        Left out, a saved rule stays while the number does not change; ``None`` goes
+        back to a fixed amount.
+        """
+        body = _fields((), (("bookingFeeRule", booking_fee_rule),))
+        body["bookingFeeMinor"] = booking_fee_minor
+        return self._http.put(f"/v1/events/{quote(event_key)}/booking-fee", body=body)
 
     def list_event_discount_codes(self, event_key: str) -> Any:
         """List an event's discount codes."""
@@ -625,16 +740,32 @@ class Events:
         ends_at: int | None | _Unset = _UNSET,
         max_uses: int | None | _Unset = _UNSET,
         active: bool | None = None,
+        ticket_types: Sequence[DiscountCodeTicketType] | None | _Unset = _UNSET,
+        min_tickets: int | None | _Unset = _UNSET,
+        once_per_customer: bool | None = None,
     ) -> Any:
         """Create a discount code for an event.
 
         Give ``percent`` for a ``"percent"`` code and ``amount_minor`` for an
-        ``"amount"`` code. Times are epoch milliseconds. Sent once, never retried
-        automatically.
+        ``"amount"`` code. Times are epoch milliseconds. ``ticket_types`` limits the
+        code to some ticket types, ``min_tickets`` asks for a number of tickets in the
+        order, and ``once_per_customer`` lets each buyer use it once. Sent once, never
+        retried automatically.
         """
         body = _fields(
-            (("percent", percent), ("amountMinor", amount_minor), ("active", active)),
-            (("startsAt", starts_at), ("endsAt", ends_at), ("maxUses", max_uses)),
+            (
+                ("percent", percent),
+                ("amountMinor", amount_minor),
+                ("active", active),
+                ("oncePerCustomer", once_per_customer),
+            ),
+            (
+                ("startsAt", starts_at),
+                ("endsAt", ends_at),
+                ("maxUses", max_uses),
+                ("ticketTypes", ticket_types),
+                ("minTickets", min_tickets),
+            ),
         )
         body.update({"code": code, "kind": kind})
         return self._http.post(f"/v1/events/{quote(event_key)}/discount-codes", body=body)
@@ -652,6 +783,9 @@ class Events:
         max_uses: int | None | _Unset = _UNSET,
         active: bool | None = None,
         state: Literal["active", "paused"] | None = None,
+        ticket_types: Sequence[DiscountCodeTicketType] | None | _Unset = _UNSET,
+        min_tickets: int | None | _Unset = _UNSET,
+        once_per_customer: bool | None = None,
     ) -> Any:
         """Change or pause a discount code. Sent once, never retried automatically."""
         body = _fields(
@@ -662,8 +796,15 @@ class Events:
                 ("amountMinor", amount_minor),
                 ("active", active),
                 ("state", state),
+                ("oncePerCustomer", once_per_customer),
             ),
-            (("startsAt", starts_at), ("endsAt", ends_at), ("maxUses", max_uses)),
+            (
+                ("startsAt", starts_at),
+                ("endsAt", ends_at),
+                ("maxUses", max_uses),
+                ("ticketTypes", ticket_types),
+                ("minTickets", min_tickets),
+            ),
         )
         return self._http.patch(
             f"/v1/events/{quote(event_key)}/discount-codes/{quote(code_id)}", body=body
@@ -678,6 +819,134 @@ class Events:
     def delete_event_discount_code(self, event_key: str, code_id: str) -> None:
         """Delete a discount code nobody has used."""
         self._http.delete(f"/v1/events/{quote(event_key)}/discount-codes/{quote(code_id)}")
+
+    def retrieve_event_pricing(self, event_key: str) -> Any:
+        """Read the event's ticket-type prices and their revision."""
+        return self._http.get(f"/v1/events/{quote(event_key)}/pricing")
+
+    def update_event_pricing(
+        self,
+        event_key: str,
+        expected_revision: int,
+        categories: Sequence[dict[str, Any]],
+    ) -> Any:
+        """Replace the event's ticket-type prices.
+
+        Send every category once. The expected revision stops two writers overwriting each
+        other. Sent once.
+
+        Each of ``categories`` takes ``key``, and optionally ``price``, ``tiers``.
+        """
+        return self._http.put(
+            f"/v1/events/{quote(event_key)}/pricing",
+            body={"expectedRevision": expected_revision, "categories": categories},
+        )
+
+    def list_seat_prices(self, event_key: str) -> Any:
+        """List the seats that have their own price."""
+        return self._http.get(f"/v1/events/{quote(event_key)}/seat-prices")
+
+    def update_seat_prices(
+        self,
+        event_key: str,
+        expected_revision: int,
+        set: Sequence[dict[str, Any]] | None = None,
+        clear: Sequence[str] | None = None,
+    ) -> Any:
+        """Set or clear the price of single seats.
+
+        Send only the seats that change. Clears apply before sets. Sent once.
+
+        Each of ``set`` takes ``labels``, and optionally ``price``, ``tiers``.
+        """
+        body = _fields((
+            ("expectedRevision", expected_revision),
+            ("set", set),
+            ("clear", clear),
+        ))
+        return self._http.patch(f"/v1/events/{quote(event_key)}/seat-prices", body=body)
+
+    def delete_seat_prices(self, event_key: str, expected_revision: int) -> Any:
+        """Clear every seat's own price. Sent once."""
+        return self._http.delete(
+            f"/v1/events/{quote(event_key)}/seat-prices",
+            body={"expectedRevision": expected_revision},
+        )
+
+    def list_event_group_discounts(self, event_key: str) -> Any:
+        """List the event's group discounts."""
+        return self._http.get(f"/v1/events/{quote(event_key)}/group-discounts")
+
+    def replace_event_group_discounts(
+        self,
+        event_key: str,
+        group_discounts: Sequence[dict[str, Any]],
+    ) -> Any:
+        """Replace the event's group discounts.
+
+        A discount left out is gone; orders that used it stay as they are. Sent once.
+
+        Each of ``group_discounts`` takes ``minTickets``, ``kind``, and optionally ``id``,
+        ``percent``, ``amountMinor``, ``ticketTypes``, ``startsAt``, ``endsAt``.
+        """
+        return self._http.put(
+            f"/v1/events/{quote(event_key)}/group-discounts",
+            body={"groupDiscounts": group_discounts},
+        )
+
+    def retrieve_event_group_bookings(self, event_key: str) -> Any:
+        """Read the event's group booking settings."""
+        return self._http.get(f"/v1/events/{quote(event_key)}/group-bookings")
+
+    def update_event_group_bookings(
+        self,
+        event_key: str,
+        enabled: bool | None = None,
+        min_seats: int | None = None,
+        max_seats: int | None = None,
+        first_payment_percent: int | None | _Unset = _UNSET,
+        pay_by_days: int | None = None,
+        max_unpaid_seats: int | None = None,
+    ) -> Any:
+        """Change the event's group booking settings.
+
+        A setting left out stays as it is. Sent once.
+
+        Pass ``None`` for ``first_payment_percent`` when a group pays for every seat at
+        once.
+        """
+        body = _fields((
+            ("enabled", enabled),
+            ("minSeats", min_seats),
+            ("maxSeats", max_seats),
+            ("payByDays", pay_by_days),
+            ("maxUnpaidSeats", max_unpaid_seats),
+        ), (
+            ("firstPaymentPercent", first_payment_percent),
+        ))
+        return self._http.put(f"/v1/events/{quote(event_key)}/group-bookings", body=body)
+
+    def list_event_groups(self, event_key: str) -> Any:
+        """List the event's groups with what is paid and still to pay."""
+        return self._http.get(f"/v1/events/{quote(event_key)}/group-bookings/groups")
+
+    def send_group_leader_link(self, event_key: str, group_id: str) -> Any:
+        """Email a group's leader a new link and end the old one. Sent once."""
+        return self._http.post(
+            f"/v1/events/{quote(event_key)}/group-bookings/groups/{quote(group_id)}/new-link",
+        )
+
+    def list_event_check_ins(
+        self,
+        event_key: str,
+        cursor: str | None = None,
+        limit: int | None = None,
+    ) -> Any:
+        """List the tickets let in at the door, newest first."""
+        return self._http.get(
+            f"/v1/events/{quote(event_key)}/check-ins",
+            query={"cursor": cursor, "limit": limit},
+        )
 
 
 class Inventory:
@@ -737,12 +1006,15 @@ class Inventory:
         ignore_channel_restrictions: bool | None = None,
         reason: str | None = None,
         idempotency_key: str | None = None,
+        near_labels: Sequence[str] | None = None,
+        prefer_aisle: bool | None = None,
     ) -> Any:
         """Ask us to pick the best free objects and hold them.
 
         The picker is the one the buyer widget uses, so a phone order and a web
         order get the same answer for the same inventory. ``qty`` above the server
-        cap is clamped, not rejected.
+        cap is clamped, not rejected. ``near_labels`` picks seats close to these ones,
+        and ``prefer_aisle`` starts from the aisle.
         """
         body: dict[str, Any] = {"qty": qty}
         for key, value in (
@@ -752,6 +1024,8 @@ class Inventory:
             ("channelIds", channel_ids),
             ("ignoreChannelRestrictions", ignore_channel_restrictions),
             ("reason", reason),
+            ("nearLabels", near_labels),
+            ("preferAisle", prefer_aisle),
         ):
             if value is not None:
                 body[key] = value
@@ -772,11 +1046,15 @@ class Inventory:
         ignore_channel_restrictions: bool | None = None,
         reason: str | None = None,
         idempotency_key: str | None = None,
+        near_labels: Sequence[str] | None = None,
+        prefer_aisle: bool | None = None,
     ) -> Any:
         """Pick and book in one call — the box-office shape.
 
         Prefer this over hold-then-book when payment is already taken: a failure
         between two calls would strand inventory until the TTL expired.
+        ``near_labels`` picks seats close to these ones, and ``prefer_aisle`` starts
+        from the aisle.
         """
         booking_ref = booking_ref.strip()
         if not booking_ref:
@@ -788,6 +1066,8 @@ class Inventory:
             ("channelIds", channel_ids),
             ("ignoreChannelRestrictions", ignore_channel_restrictions),
             ("reason", reason),
+            ("nearLabels", near_labels),
+            ("preferAisle", prefer_aisle),
         ):
             if value is not None:
                 body[key] = value
@@ -847,7 +1127,13 @@ class Inventory:
         ignore_channel_restrictions: bool | None = None,
         reason: str | None = None,
         idempotency_key: str | None = None,
+        block_ref: str | None = None,
     ) -> Any:
+        """Book held seats, or seats by label.
+
+        ``block_ref`` books seats you set aside with :meth:`block_best_available`: send
+        it with ``labels`` and without ``hold_id``.
+        """
         if booking_ref is None or not booking_ref.strip():
             raise ValueError("booking_ref is required and must be a non-empty stable reference")
         booking_ref = booking_ref.strip()
@@ -859,6 +1145,7 @@ class Inventory:
             ("channelIds", channel_ids),
             ("ignoreChannelRestrictions", ignore_channel_restrictions),
             ("reason", reason),
+            ("blockRef", block_ref),
         ):
             if value is not None:
                 body[key] = value
@@ -897,11 +1184,13 @@ class Inventory:
         event_key: str,
         labels: list[str],
         release_at: int | None = None,
+        reason: str | None = None,
     ) -> Any:
-        """Hold inventory back from sale (house seats, production holds)."""
-        body: dict[str, Any] = {"labels": labels}
-        if release_at is not None:
-            body["releaseAt"] = release_at
+        """Hold inventory back from sale (house seats, production holds).
+
+        ``reason`` is kept in the event's log, up to 280 characters.
+        """
+        body = _fields((("labels", labels), ("releaseAt", release_at), ("reason", reason)))
         return self._http.post(self._path(event_key, "/block"), body=body)
 
     def unblock(self, event_key: str, labels: list[str]) -> Any:
@@ -909,6 +1198,39 @@ class Inventory:
 
     def unblock_all(self, event_key: str) -> Any:
         return self._http.post(self._path(event_key, "/unblock-all"))
+
+    def block_best_available(
+        self,
+        event_key: str,
+        qty: int,
+        release_at: int,
+        block_ref: str,
+        category_key: str | None = None,
+        zone_id: str | None = None,
+        near_labels: Sequence[str] | None = None,
+        prefer_aisle: bool | None = None,
+        channel_ids: Sequence[str] | None = None,
+        ignore_channel_restrictions: bool | None = None,
+        reason: str | None = None,
+    ) -> Any:
+        """Pick the best free objects and block them until a set time. Sent once.
+
+        Times are epoch milliseconds. Send the same ``block_ref`` with the labels to book
+        these seats later.
+        """
+        body = _fields((
+            ("qty", qty),
+            ("releaseAt", release_at),
+            ("blockRef", block_ref),
+            ("categoryKey", category_key),
+            ("zoneId", zone_id),
+            ("nearLabels", near_labels),
+            ("preferAisle", prefer_aisle),
+            ("channelIds", channel_ids),
+            ("ignoreChannelRestrictions", ignore_channel_restrictions),
+            ("reason", reason),
+        ))
+        return self._http.post(self._path(event_key, "/best-available-block"), body=body)
 
     def retrieve_availability(self, event_key: str) -> Any:
         return self._http.get(self._path(event_key, "/availability"))
@@ -923,8 +1245,16 @@ class Inventory:
         state: str | None = None,
         limit: int | None = None,
         cursor: str | None = None,
+        channel: str | None = None,
+        from_: int | None = None,
+        to: int | None = None,
     ) -> Any:
-        """One page of inventory booking lifecycles, newest first."""
+        """One page of inventory booking lifecycles, newest first.
+
+        ``channel`` is a sales channel's id, or ``"public"`` for seats sold with no
+        channel. ``from_`` and ``to`` bound the booking time, in epoch milliseconds;
+        they are sent as ``from`` and ``to``.
+        """
         return self._http.get(
             self._path(event_key, "/bookings"),
             query={
@@ -932,6 +1262,9 @@ class Inventory:
                 "state": state,
                 "limit": limit,
                 "cursor": cursor,
+                "channel": channel,
+                "from": from_,
+                "to": to,
             },
         )
 
@@ -941,6 +1274,53 @@ class Inventory:
             raise ValueError("booking_ref is required and must be a non-empty stable reference")
         return self._http.get(
             self._path(event_key, f"/bookings/{quote(booking_ref)}")
+        )
+
+    def put_up_for_resale(
+        self,
+        event_key: str,
+        objects: Sequence[str],
+        listing_id: str | None = None,
+    ) -> Any:
+        """Put booked objects up for resale. Sent once."""
+        body = _fields((
+            ("objects", objects),
+            ("listingId", listing_id),
+        ))
+        return self._http.put(self._path(event_key, "/actions/put-up-for-resale"), body=body)
+
+    def remove_from_resale(self, event_key: str, objects: Sequence[str]) -> Any:
+        """Take objects off the resale market. Sent once."""
+        return self._http.put(
+            self._path(event_key, "/actions/remove-from-resale"),
+            body={"objects": objects},
+        )
+
+    def list_resale_listings(self, event_key: str) -> Any:
+        """List the objects on the resale market now."""
+        return self._http.get(self._path(event_key, "/resale-listings"))
+
+    def retrieve_resale_summary(self, event_key: str, since: int | None = None) -> Any:
+        """Count the resale market, and the seats resold since a time.
+
+        Times are epoch milliseconds.
+        """
+        return self._http.get(self._path(event_key, "/resale-summary"), query={"since": since})
+
+    def list_booking_changes(
+        self,
+        event_key: str,
+        after: int | None = None,
+        limit: int | None = None,
+    ) -> Any:
+        """List booking and cancellation activity after a checkpoint, oldest first.
+
+        Keep the ``checkpoint`` of one answer and send it as ``after`` the next time to read
+        only what is new.
+        """
+        return self._http.get(
+            self._path(event_key, "/booking-changes"),
+            query={"after": after, "limit": limit},
         )
 
 
@@ -989,17 +1369,28 @@ class Channels:
         access_intent: str | None = None,
         acknowledge_live_access: bool | None = None,
         reason: str | None = None,
+        price_overrides: Sequence[ChannelPriceOverride] | None = None,
+        expected_pricing_version: int | None = None,
+        sales_end_at: int | str | None | _Unset = _UNSET,
     ) -> Any:
-        body = {
-            "name": name,
-            "accessIntent": access_intent,
-            "acknowledgeLiveAccess": acknowledge_live_access,
-            "reason": reason,
-        }
-        return self._http.patch(
-            self._path(event_key, f"/{quote(channel_id)}"),
-            body={key: value for key, value in body.items() if value is not None},
+        """Change a channel's name, access, prices or closing time.
+
+        ``price_overrides`` replaces the channel's own prices and needs
+        ``expected_pricing_version``, the ``pricingVersion`` you last read. ``sales_end_at``
+        is epoch milliseconds or an ISO 8601 time with an offset; ``None`` removes it.
+        """
+        body = _fields(
+            (
+                ("name", name),
+                ("accessIntent", access_intent),
+                ("acknowledgeLiveAccess", acknowledge_live_access),
+                ("reason", reason),
+                ("priceOverrides", price_overrides),
+                ("expectedPricingVersion", expected_pricing_version),
+            ),
+            (("salesEndAt", sales_end_at),),
         )
+        return self._http.patch(self._path(event_key, f"/{quote(channel_id)}"), body=body)
 
     def update_assignments(
         self,
@@ -1275,10 +1666,12 @@ class Sessions:
         safe_mode_options: DesignerSafeModeOptionsInput | None = None,
         features: dict[str, Any] | None = None,
         expires_in_seconds: int | None = None,
+        locale: str | None = None,
     ) -> DesignerSessionEnvelope:
         """Mint a designer token so an organiser can edit a chart inside your UI.
 
-        Requires a chart id that already exists — create or copy one first.
+        Requires a chart id that already exists — create or copy one first. ``locale``
+        sets the Designer's language, for example ``"de"``.
         """
         body: dict[str, Any] = {
             "workspaceId": workspace_id,
@@ -1292,6 +1685,7 @@ class Sessions:
             ("safeModeOptions", safe_mode_options),
             ("features", features),
             ("expiresInSeconds", expires_in_seconds),
+            ("locale", locale),
         ):
             if value is not None:
                 body[key] = value
@@ -1305,10 +1699,6 @@ class Sessions:
 
 
 class Webhooks:
-    # Every name the API delivers (`WebhookEventName`), so a new name is added in one place.
-    # 0.9.0 listed 18 by hand and refused every season name but the 3 transfer ones.
-    _EVENT_NAMES = frozenset(get_args(WebhookEventName))
-
     def __init__(self, http: HttpClient) -> None:
         self._http = http
 
@@ -1320,9 +1710,14 @@ class Webhooks:
     def create(
         self,
         url: str,
-        events: Sequence[WebhookEventName],
+        events: Sequence[WebhookEventName | str],
     ) -> WebhookCreateEnvelope:
-        self._validate_events(events)
+        """Subscribe a URL to events; the answer has the signing secret, once.
+
+        The API decides which event names exist, so a name newer than this package
+        works too.
+        """
+        self._require_events(events)
         return cast(
             WebhookCreateEnvelope,
             self._http.post("/v1/webhooks", body={"url": url, "events": list(events)}),
@@ -1332,12 +1727,12 @@ class Webhooks:
         self,
         webhook_id: str,
         url: str | None = None,
-        events: Sequence[WebhookEventName] | None = None,
+        events: Sequence[WebhookEventName | str] | None = None,
         disabled: bool | None = None,
     ) -> WebhookEnvelope:
         body: dict[str, Any] = {"url": url, "disabled": disabled}
         if events is not None:
-            self._validate_events(events)
+            self._require_events(events)
             body["events"] = list(events)
         return cast(
             WebhookEnvelope,
@@ -1349,6 +1744,27 @@ class Webhooks:
 
     def delete(self, webhook_id: str) -> Any:
         return self._http.delete(f"/v1/webhooks/{quote(webhook_id)}")
+
+    # `verifyWebhook` in the API reference. Not `verify` here: `verify_webhook` is the
+    # function that checks a delivery's signature.
+    def send_test(self, webhook_id: str) -> WebhookTestEnvelope:
+        """Send a test delivery and read what your address answered. Sent once.
+
+        A webhook that waits for its first test, or that SeatLayer paused after too
+        many failures, turns on when the test works.
+        """
+        return cast(
+            WebhookTestEnvelope,
+            self._http.post(f"/v1/webhooks/{quote(webhook_id)}/verify"),
+        )
+
+    def rotate_secret(self, webhook_id: str) -> Any:
+        """Replace a webhook's signing secret.
+
+        The new secret is returned once; the webhook and its history stay as they are. Sent
+        once.
+        """
+        return self._http.post(f"/v1/webhooks/{quote(webhook_id)}/rotate-secret")
 
     def list_deliveries(
         self,
@@ -1367,13 +1783,16 @@ class Webhooks:
             ),
         )
 
-    @classmethod
-    def _validate_events(cls, events: Sequence[WebhookEventName]) -> None:
-        unknown = set(events) - cls._EVENT_NAMES
-        if not events or unknown:
-            raise ValueError(
-                "events must contain only supported SeatLayer webhook event names"
-            )
+    def replay_delivery(self, webhook_id: str, delivery_id: str) -> Any:
+        """Send one stored delivery again, to its own webhook only. Sent once."""
+        return self._http.post(
+            f"/v1/webhooks/{quote(webhook_id)}/deliveries/{quote(delivery_id)}/retry",
+        )
+
+    @staticmethod
+    def _require_events(events: Sequence[WebhookEventName | str]) -> None:
+        if not events:
+            raise ValueError("events must name at least one SeatLayer webhook event")
 
 
 class Workspaces:
@@ -1459,17 +1878,66 @@ class PerformanceGroups:
         event_keys: Sequence[str],
         external_ref: str | None | _Unset = _UNSET,
         idempotency_key: str | None = None,
+        inclusion_mode: Literal["fixed", "flexible_dates"] | None = None,
+        selection_mode: Literal["same_seat", "per_performance"] | None = None,
+        audience: Literal["private", "unlisted", "public"] | None = None,
+        checkout_mode: Literal["seatlayer", "integrator"] | None | _Unset = _UNSET,
     ) -> Any:
-        """Create a draft run with exact idempotency replay."""
-        body: dict[str, Any] = {"name": name, "eventKeys": list(event_keys)}
-        if external_ref is not _UNSET:
-            body["externalRef"] = external_ref
+        """Create a draft run with exact idempotency replay.
+
+        ``inclusion_mode="flexible_dates"`` lets a buyer choose some of the dates; the
+        default sells the whole run. ``selection_mode`` is the same seat on every date
+        or a seat for each. ``checkout_mode="seatlayer"`` lets SeatLayer checkout sell it.
+        """
+        body = _fields(
+            (
+                ("name", name),
+                ("eventKeys", list(event_keys)),
+                ("inclusionMode", inclusion_mode),
+                ("selectionMode", selection_mode),
+                ("audience", audience),
+            ),
+            (("externalRef", external_ref), ("checkoutMode", checkout_mode)),
+        )
         return self._http.post_with_header_replay(
             "/v1/performance-groups", body=body, idempotency_key=idempotency_key
         )
 
     def retrieve(self, performance_group_key: str) -> Any:
         return self._http.get(self._path(performance_group_key))
+
+    def update(
+        self,
+        performance_group_key: str,
+        expected_revision: int,
+        name: str | None = None,
+        external_ref: str | None | _Unset = _UNSET,
+        selection_mode: str | None = None,
+        audience: str | None = None,
+        sales_state: str | None = None,
+        checkout_mode: str | None | _Unset = _UNSET,
+    ) -> Any:
+        """Update a performance group's name and sales settings.
+
+        The expected revision stops two writers overwriting each other. Sent once.
+
+        ``selection_mode`` is ``"same_seat"`` or ``"per_performance"``. ``audience`` is
+        ``"private"``, ``"unlisted"`` or ``"public"``. ``sales_state`` is ``"closed"``,
+        ``"open"`` or ``"paused"``. ``checkout_mode`` is ``"seatlayer"`` or
+        ``"integrator"``. Pass ``None`` for ``external_ref`` or ``checkout_mode`` to clear
+        it.
+        """
+        body = _fields((
+            ("expectedRevision", expected_revision),
+            ("name", name),
+            ("selectionMode", selection_mode),
+            ("audience", audience),
+            ("salesState", sales_state),
+        ), (
+            ("externalRef", external_ref),
+            ("checkoutMode", checkout_mode),
+        ))
+        return self._http.patch(self._path(performance_group_key), body=body)
 
     def delete(self, performance_group_key: str) -> None:
         """Delete a draft only. Activated runs remain available for audit."""
@@ -1642,12 +2110,16 @@ class Seasons:
         self,
         event_keys: Sequence[str] | None = None,
         source_performance_group_keys: Sequence[str] | None = None,
+        workspace_id: str | None = None,
     ) -> Any:
-        """Read-only compatibility preflight; it never mutates a Season."""
-        return self._http.post(
-            "/v1/seasons/validate",
-            body=self._selection(event_keys, source_performance_group_keys),
-        )
+        """Read-only compatibility preflight; it never mutates a Season.
+
+        Without ``workspace_id`` it checks in the dates' own workspace.
+        """
+        body = self._selection(event_keys, source_performance_group_keys)
+        if workspace_id is not None:
+            body["workspaceId"] = workspace_id
+        return self._http.post("/v1/seasons/validate", body=body)
 
     def create_season(
         self,
@@ -1658,6 +2130,7 @@ class Seasons:
         idempotency_key: str | None = None,
         single_tickets: bool | None = None,
         inventory_mode: Literal["block", "per_hold"] | None = None,
+        workspace_id: str | None = None,
     ) -> Any:
         """Create a draft Season.
 
@@ -1669,6 +2142,7 @@ class Seasons:
         decided, ``block`` once season seats are turned on for it
         (``inventoryMode: "block"`` on create or update) or it sells from its block,
         else ``per_hold``.
+        Without ``workspace_id`` the Season is made in its dates' own workspace.
         """
         body = self._selection(event_keys, source_performance_group_keys)
         body["name"] = name
@@ -1678,6 +2152,8 @@ class Seasons:
             body["singleTickets"] = single_tickets
         if inventory_mode is not None:
             body["inventoryMode"] = inventory_mode
+        if workspace_id is not None:
+            body["workspaceId"] = workspace_id
         return self._http.post_with_header_replay(
             "/v1/seasons", body=body, idempotency_key=idempotency_key
         )
@@ -1698,6 +2174,7 @@ class Seasons:
         audience: Literal["embed_only", "public"] | None = None,
         single_tickets: bool | None = None,
         inventory_mode: Literal["block", "per_hold"] | None = None,
+        single_tickets_at: str | None | _Unset = _UNSET,
     ) -> Any:
         """Rename a draft, or set how the Season sells.
 
@@ -1715,6 +2192,8 @@ class Seasons:
         start. The change still stands, and sending ``single_tickets=True`` again opens
         any date still not open. An exact retry with the same ``expected_revision`` and
         ``idempotency_key`` is not applied twice.
+        ``single_tickets_at`` turns them on by itself at an ISO 8601 time with an
+        offset; ``None`` cancels it.
         ``inventory_mode="block"`` turns season seats on for this Season;
         ``"per_hold"`` turns them off again, refused with ``409 season_block_exists``
         once seats are set aside. It does not change the Season's ``revision``. Refused
@@ -1737,6 +2216,7 @@ class Seasons:
             (
                 ("transferCutoffHours", transfer_cutoff_hours),
                 ("returnCutoffHours", return_cutoff_hours),
+                ("singleTicketsAt", single_tickets_at),
             ),
         ))
         return self._http.mutation_with_header_replay(
@@ -1852,17 +2332,32 @@ class Seasons:
         expires_in_seconds: int | None = None,
         max_quantity: int | None | _Unset = _UNSET,
         buyer_ref: str | None | _Unset = _UNSET,
+        plan_activation_id: str | None = None,
+        purpose: Literal["sale", "rehearsal"] | None = None,
+        buyer_email: str | None | _Unset = _UNSET,
+        buyer_name: str | None | _Unset = _UNSET,
     ) -> Any:
-        body: dict[str, Any] = {
-            "allowedOrigin": allowed_origin,
-            "includePublic": include_public,
-        }
-        if expires_in_seconds is not None:
-            body["expiresInSeconds"] = expires_in_seconds
-        if max_quantity is not _UNSET:
-            body["maxQuantity"] = max_quantity
-        if buyer_ref is not _UNSET:
-            body["buyerRef"] = buyer_ref
+        """Mint a browser token for the Season picker.
+
+        ``plan_activation_id`` picks the package when more than one is published, and
+        ``purpose="rehearsal"`` tries the sale before it opens. ``buyer_email`` and
+        ``buyer_name`` prefill SeatLayer checkout.
+        """
+        body = _fields(
+            (
+                ("allowedOrigin", allowed_origin),
+                ("includePublic", include_public),
+                ("expiresInSeconds", expires_in_seconds),
+                ("planActivationId", plan_activation_id),
+                ("purpose", purpose),
+            ),
+            (
+                ("maxQuantity", max_quantity),
+                ("buyerRef", buyer_ref),
+                ("buyerEmail", buyer_email),
+                ("buyerName", buyer_name),
+            ),
+        )
         return self._http.post(
             self._path(season_key, "/buyer-access-sessions"), body=body
         )
@@ -2051,8 +2546,14 @@ class Seasons:
             self._path(season_key, f"/renewal-offers/{quote(offer_id)}/release"), body={}
         )
 
-    def list_season_occurrences(self, season_key: str) -> Any:
-        return self._http.get(self._path(season_key, "/occurrences"))
+    def list_season_occurrences(
+        self, season_key: str, plan_activation_id: str | None = None
+    ) -> Any:
+        """List a package's dates; name ``plan_activation_id`` when several are published."""
+        return self._http.get(
+            self._path(season_key, "/occurrences"),
+            query={"planActivationId": plan_activation_id},
+        )
 
     def create_season_amendment(
         self,
@@ -2064,6 +2565,9 @@ class Seasons:
         idempotency_key: str | None = None,
         refund: Literal["none", "per_date"] | None = None,
         reason: str | None = None,
+        plan_activation_id: str | None = None,
+        event_keys: Sequence[str] | None = None,
+        notify_customers: bool | None = None,
     ) -> Any:
         """Amend one date of a published Season.
 
@@ -2078,6 +2582,10 @@ class Seasons:
         can't be moved (``reschedule``), postponed or replaced:
         ``409 performance_cancelled``.
 
+        ``notify_customers=True`` emails everyone with a ticket for the date about a
+        ``cancel``, a ``postpone`` or a new time. It is off by default, except for the
+        new time of a date whose ``postpone`` was emailed.
+
         On a season-seats season, a ``cancel`` first takes the date off every
         season seat: while that finishes the answer is a ``202``
         :class:`~seatlayer.types.SeasonDateLeavePending` (check with
@@ -2089,7 +2597,13 @@ class Seasons:
             body["startsAt"] = starts_at
         if name is not None:
             body["name"] = name
-        body.update(_fields((("refund", refund), ("reason", reason))))
+        body.update(_fields((
+            ("refund", refund),
+            ("reason", reason),
+            ("planActivationId", plan_activation_id),
+            ("eventKeys", event_keys),
+            ("notifyCustomers", notify_customers),
+        )))
         return self._http.post_with_header_replay(
             self._path(season_key, "/amendments"),
             body=body,
@@ -2121,8 +2635,20 @@ class Seasons:
             query={"bookingRef": booking_ref, "holderRef": holder_ref},
         )
 
-    def list_season_outbox(self, season_key: str) -> Any:
-        return self._http.get(self._path(season_key, "/outbox"))
+    def list_season_outbox(
+        self,
+        season_key: str,
+        state: Literal["undelivered"] | None = None,
+        cursor: str | None = None,
+    ) -> Any:
+        """List the newest 100 Season events, or every one not delivered yet.
+
+        ``state="undelivered"`` answers 50 a page; read the next page with the answer's
+        ``nextCursor``.
+        """
+        return self._http.get(
+            self._path(season_key, "/outbox"), query={"state": state, "cursor": cursor}
+        )
 
     def replay_season_outbox(self, season_key: str, occurrence_id: str) -> Any:
         return self._http.post(
@@ -2142,8 +2668,12 @@ class Seasons:
         successor_plan_activation_id: str,
         dry_run: bool | None = None,
         idempotency_key: str | None = None,
+        package_map: dict[str, str] | None = None,
     ) -> Any:
         """Dry-run or commit renewal rights taken from a previous season's holders.
+
+        ``package_map`` says which new package each old one renews into, by plan
+        activation id, when the Season sells more than one.
 
         A dry run answers 200 and a commit of 100 holders or fewer answers 201,
         both as ``{"import": ...}``. A commit of more than 100 holders answers 202
@@ -2153,7 +2683,7 @@ class Seasons:
         job. Can refuse with ``409 job_mismatch``, ``503 job_busy`` or
         ``503 season_not_configured``.
         """
-        body = _fields((("dryRun", dry_run),))
+        body = _fields((("dryRun", dry_run), ("packageMap", package_map)))
         body["sourceSeasonId"] = source_season_id
         body["successorPlanActivationId"] = successor_plan_activation_id
         return self._http.post_with_header_replay(
@@ -2180,11 +2710,14 @@ class Seasons:
         region: EventHostingRegion | None = None,
         attach_to_plan_keys: Sequence[str] | None = None,
         idempotency_key: str | None = None,
+        notify_customers: bool | None = None,
     ) -> Any:
         """Create performances inside a draft Season from a repeat rule.
 
         ``first_starts_at`` and ``dates`` are epoch milliseconds. ``repeat="dates"``
         takes the moments in ``dates``; the other rules step from ``first_starts_at``.
+        With ``attach_to_plan_keys`` on a published Season, ``notify_customers=True`` emails
+        each holder who gets a ticket for the new dates.
         """
         body = _fields(
             (
@@ -2192,6 +2725,7 @@ class Seasons:
                 ("count", count),
                 ("dates", None if dates is None else list(dates)),
                 ("region", region),
+                ("notifyCustomers", notify_customers),
                 (
                     "attachToPlanKeys",
                     None if attach_to_plan_keys is None else list(attach_to_plan_keys),
@@ -2326,11 +2860,15 @@ class Seasons:
         plan_key: str,
         event_key: str,
         idempotency_key: str | None = None,
+        notify_customers: bool | None = None,
     ) -> Any:
-        """Add a performance to a published package and extend its allocations."""
+        """Add a performance to a published package and extend its allocations.
+
+        ``notify_customers=True`` emails each holder who gets a ticket for the date.
+        """
         return self._http.post_with_header_replay(
             self._path(season_key, f"/plans/{quote(plan_key)}/performances"),
-            body={"eventKey": event_key},
+            body=_fields((("eventKey", event_key), ("notifyCustomers", notify_customers))),
             idempotency_key=idempotency_key,
         )
 
@@ -2340,13 +2878,23 @@ class Seasons:
         plan_key: str,
         event_key: str,
         idempotency_key: str | None = None,
+        notify_customers: bool | None = None,
     ) -> Any:
-        """Remove a performance from a published package and release its allocations."""
+        """Remove a performance from a published package and release its allocations.
+
+        ``notify_customers=True`` emails each holder whose ticket for the date stops
+        working.
+        """
         return self._http.mutation_with_header_replay(
             "DELETE",
             self._path(
                 season_key, f"/plans/{quote(plan_key)}/performances/{quote(event_key)}"
             ),
+            query={
+                "notifyCustomers": (
+                    None if notify_customers is None else str(notify_customers).lower()
+                )
+            },
             idempotency_key=idempotency_key,
         )
 
@@ -2753,6 +3301,50 @@ class Seasons:
         )
 
 
+class Customers:
+    """Sign customers in to your ticket site from your own website, and out again."""
+
+    def __init__(self, http: HttpClient) -> None:
+        self._http = http
+
+    def create_customer_handoff(
+        self,
+        email: str,
+        name: str | None = None,
+        member_id: str | None = None,
+        return_path: str | None = None,
+        host: str | None = None,
+    ) -> Any:
+        """Make a one-use link that signs a customer in to your ticket site.
+
+        Send only an email address your own site has confirmed. The link works once, for 60
+        seconds. Sent once.
+        """
+        body = _fields((
+            ("email", email),
+            ("name", name),
+            ("memberId", member_id),
+            ("returnPath", return_path),
+            ("host", host),
+        ))
+        return self._http.post("/v1/customer-handoffs", body=body)
+
+    def revoke_customer_handoffs(
+        self,
+        member_id: str | None = None,
+        email: str | None = None,
+    ) -> Any:
+        """Sign a customer out of your ticket site and end their unused links.
+
+        Name the customer by ``member_id`` or by ``email``. Sent once.
+        """
+        body = _fields((
+            ("memberId", member_id),
+            ("email", email),
+        ))
+        return self._http.post("/v1/customer-handoffs/revoke", body=body)
+
+
 class Holders:
     """Season ticket holders, their tickets, transfers, returns and renewals, and their customers.
 
@@ -2947,6 +3539,8 @@ class Orders:
         cursor: str | None = None,
         limit: int | None = None,
         holder_ref: str | None = None,
+        email: str | None = None,
+        number: str | None = None,
     ) -> Any:
         """One page of orders across events and seasons.
 
@@ -2954,12 +3548,15 @@ class Orders:
         sent as ``from`` and ``to``. ``holder_ref`` lists one holder's orders: the
         season order with that id and renewals offered to that reference. Each
         order has ``holderRef`` and ``customerId``; ``buyer.email`` is ``None``
-        for a box office sale taken without one.
+        for a box office sale taken without one. ``email`` finds a buyer's orders, and
+        ``number`` the one order with that number (``displayRef``, as on the ticket).
         """
         return self._http.get("/v1/orders", query={
             "eventKey": event_key,
             "seasonKey": season_key,
             "holderRef": holder_ref,
+            "email": email,
+            "number": number,
             "status": status,
             "from": from_,
             "to": to,
@@ -3181,8 +3778,10 @@ class EventSeries:
         prices: dict[str, Any] | None = None,
         sales: Literal["on", "off"] | None = None,
         idempotency_key: str | None = None,
+        sales_open_at: int | str | None | _Unset = _UNSET,
+        website: Literal["on", "off"] | None = None,
     ) -> Any:
-        """Change the name, prices or sales of every upcoming date in a series.
+        """Change the name, prices, sales or listing of every upcoming date in a series.
 
         ``prices={"categories": [...]}`` takes only the categories whose price
         changes (for a tiered category, only the tiers sent); every price left
@@ -3191,8 +3790,15 @@ class EventSeries:
         ``"on"`` never opens a date its season cancelled: that date is a failed
         item of the job (``season_date_cancelled``), counted in ``job["failed"]``
         but not in ``failedDates``, which are the dates that could not be made.
+        ``sales_open_at`` opens sales on every upcoming date at that time instead: epoch
+        milliseconds or an ISO 8601 time with an offset, ``None`` to remove it, and not
+        together with ``sales``. ``website`` shows the series on your SeatLayer website
+        or keeps it off.
         """
-        body = _fields((("name", name), ("prices", prices), ("sales", sales)))
+        body = _fields(
+            (("name", name), ("prices", prices), ("sales", sales), ("website", website)),
+            (("salesOpenAt", sales_open_at),),
+        )
         return self._http.mutation_with_header_replay(
             "PATCH", self._path(event_key), body=body, idempotency_key=idempotency_key
         )

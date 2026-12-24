@@ -2,6 +2,35 @@
 
 ## 0.11.0 (2026-12-24)
 
+- New: guest lists. `guests` has 30 calls that put named guests on an event
+  (`guests.add_event_guests`), send each one a personal link (`guests.send_event_guest_links`), give
+  them seats (`guests.give_event_guests_best_seats`), take guests from another tool
+  (`guests.create_event_guest_source`) and list what changed (`guests.list_guest_events`).
+- New: event prices (`events.update_event_pricing`), a price for single seats
+  (`events.update_seat_prices`), group discounts (`events.replace_event_group_discounts`), group
+  bookings (`events.update_event_group_bookings`) and the tickets scanned at the door
+  (`events.list_event_check_ins`).
+- New: `events.copy`, `events.end` and `events.unarchive`; `performance_groups.update`;
+  `inventory.block_best_available`; `inventory.list_booking_changes`, which lists each new booking
+  and cancellation once; and resale (`inventory.put_up_for_resale`).
+- New: `customers.create_customer_handoff` signs your own member in to their SeatLayer pages,
+  `retrieve_me` reads what your key belongs to, and `charts.create_panorama_manifest_job` prepares
+  360° photos.
+- New: `webhooks.send_test`, `webhooks.rotate_secret` and `webhooks.replay_delivery`.
+- New: `verify_timed_webhook` checks the `X-SeatLayer-Timed-Signature` header and refuses a delivery
+  sent more than five minutes ago. `verify_webhook` works as before.
+- `WebhookEventName` lists all 65 webhook events and `ManageCapability` all 14 manage permissions. A
+  webhook event this version does not know is no longer refused here: the API decides.
+- New options: `events.create` takes `sales_close_at`, `auto_end_at`, `who_can_book`, `booking_mode`
+  and `buyer_checkout`; best available takes `near_labels` and `prefer_aisle`; `inventory.book`
+  takes `block_ref`; `inventory.block` takes `reason`; `inventory.list_bookings` takes `channel`,
+  `from_` and `to`; `channels.update_channel` takes `price_overrides` and `sales_end_at`;
+  `performance_groups.create` takes `inclusion_mode`, `selection_mode`, `audience` and
+  `checkout_mode`; `orders.list_orders` takes `email` and `number`;
+  `sessions.create_designer_session` takes `locale`. A booking fee can depend on the price or the
+  ticket type (`events.replace_event_booking_fee`), and a discount code can be limited to ticket
+  types, a number of tickets, or one use per buyer.
+- New options on `seasons`, among them `workspace_id` and `single_tickets_at`.
 - Fixed: an answer cut half-way through its body came out as a raw `http.client.IncompleteRead`,
   and a read was not retried. It is now a `SeatLayerConnectionError`, and reads and exact-replay
   mutations retry it. A success that is not JSON is a `SeatLayerConnectionError` too.
@@ -13,6 +42,7 @@
   asks for longer, the error comes back at once instead of blocking your request for that long.
 - An idempotency key that ends in a line break is refused.
 - The `User-Agent` header carries the version (`seatlayer-python/0.11.0`).
+- Docs: answer `401` (not `400`) to a webhook delivery that fails verification.
 
 ## 0.9.0 (2026-11-11)
 

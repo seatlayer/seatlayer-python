@@ -128,8 +128,8 @@ class TicketRelease(_TicketReleaseOptional):
     position: int
     name: str
     categoryKey: str | None
-    price: int
-    previousPrice: int | None
+    price: float
+    previousPrice: float | None
     quota: int | None
     startsAt: int | None
     endsAt: int | None
@@ -141,7 +141,7 @@ class TicketRelease(_TicketReleaseOptional):
 class _TicketReleaseReplaceOptional(TypedDict, total=False):
     id: str | None
     categoryKey: str | None
-    previousPrice: int | None
+    previousPrice: float | None
     quota: int | None
     startsAt: int | None
     endsAt: int | None
@@ -151,7 +151,7 @@ class _TicketReleaseReplaceOptional(TypedDict, total=False):
 
 class TicketReleaseReplaceInput(_TicketReleaseReplaceOptional):
     name: str
-    price: int
+    price: float
 
 
 class TicketReleaseList(TypedDict):
@@ -263,15 +263,6 @@ class WebhookList(TypedDict):
     subs: list[WebhookSubscription]
 
 
-class WebhookCreateEnvelope(TypedDict):
-    sub: WebhookSubscription
-    secret: str
-
-
-class WebhookEnvelope(TypedDict):
-    sub: WebhookSubscription
-
-
 class _WebhookTestResultOptional(TypedDict, total=False):
     responseBody: str | None
     errorMessage: str
@@ -281,6 +272,19 @@ class WebhookTestResult(_WebhookTestResultOptional):
     status: int
     ok: bool
     event: str
+
+
+class _WebhookTested(TypedDict, total=False):
+    test: WebhookTestResult
+
+
+class WebhookCreateEnvelope(_WebhookTested):
+    sub: WebhookSubscription
+    secret: str
+
+
+class WebhookEnvelope(_WebhookTested):
+    sub: WebhookSubscription
 
 
 class WebhookTestEnvelope(TypedDict):

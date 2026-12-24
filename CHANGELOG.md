@@ -42,6 +42,7 @@
   asks for longer, the error comes back at once instead of blocking your request for that long.
 - An idempotency key that ends in a line break is refused.
 - The `User-Agent` header carries the version (`seatlayer-python/0.11.0`).
+- Fixed: the types of a ticket release take a price with cents, such as `12.50`.
 - Docs: answer `401` (not `400`) to a webhook delivery that fails verification.
 
 ## 0.9.0 (2026-11-11)

@@ -183,7 +183,7 @@ class TestRequests:
         sdk.events.list_ticket_releases("ev/a")
         sdk.events.update_ticket_releases(
             "ev/a",
-            [{"name": "Early", "price": 2500, "action": "buy"}],
+            [{"name": "Early", "price": 12.5, "action": "buy"}],
         )
         sdk.events.close_ticket_release("ev/a", "rel/a")
 
@@ -194,7 +194,7 @@ class TestRequests:
         assert calls[1].full_url.endswith("/v1/events/ev%2Fa/releases")
         assert calls[2].method == "PUT"
         assert json.loads(calls[2].data) == {
-            "releases": [{"name": "Early", "price": 2500, "action": "buy"}]
+            "releases": [{"name": "Early", "price": 12.5, "action": "buy"}]
         }
         assert calls[2].get_header("Idempotency-key") is None
         assert calls[3].method == "POST"

@@ -64,9 +64,9 @@ class SeatLayer:
         self.webhooks = Webhooks(self._http)
         self.workspaces = Workspaces(self._http)
 
-    def ready(self) -> Any:
-        """Dependency-aware readiness probe."""
-        return self._http.get("/health/ready")
+    def ready(self, deep: bool = False) -> Any:
+        """Dependency-aware readiness probe. ``deep=True`` also checks the services behind it."""
+        return self._http.get("/health/ready", query={"deep": 1 if deep else None})
 
     def retrieve_me(self) -> Any:
         """Check the secret key and read the organization, mode and scopes it belongs to."""

@@ -18,6 +18,7 @@ WebhookEventName = Literal[
     "object.resale.sold",
     "customer.created",
     "customer.email_changed",
+    "customer.email_news_removed",
     "order.paid",
     "order.refunded",
     "order.cancelled",
@@ -57,17 +58,25 @@ WebhookEventName = Literal[
     "season.performance.cancelled",
     "season.performance.rescheduled",
     "season.bulk_action.completed",
-    "season.order.paid",
-    "season.order.refunded",
     "season.block.ready",
     "season.block.released",
+    "season.order.paid",
+    "season.order.refunded",
     "series.created",
     "series.dates_added",
+    "guest.added",
+    "guest.seat_chosen",
+    "guest.seat_changed",
+    "guest.released",
+    "guest.removed",
+    "ticket.checked_in",
 ]
 
 ManageCapability = Literal[
     "event:view",
     "event:block",
+    "event:categories:manage",
+    "event:tables:manage",
     "event:cancel",
     "event:reports",
     "event:channels:view",
@@ -81,6 +90,24 @@ ManageCapability = Literal[
 ]
 
 TicketReleaseAction = Literal["buy", "apply", "invoice"]
+
+
+class ChannelPriceOverride(TypedDict):
+    """A sales channel's own price for one ticket type."""
+
+    categoryKey: str
+    tierId: str | None
+    price: float
+
+
+class _DiscountCodeTicketTypeOptional(TypedDict, total=False):
+    tierId: str | None
+
+
+class DiscountCodeTicketType(_DiscountCodeTicketTypeOptional):
+    """A ticket type a discount code works for; without ``tierId``, every tier of the category."""
+
+    categoryKey: str
 
 
 class TemplateInstantiateRequest(TypedDict, total=False):
@@ -161,6 +188,11 @@ class EventConfigurationBinding(TypedDict):
     audit: list[EventConfigurationBindingAudit]
 
 
+class InventoryItemSuite(TypedDict):
+    id: str
+    name: str
+
+
 class _InventoryItemOptional(TypedDict, total=False):
     quantity: int
     bookingMode: Literal["individual", "whole", "variable"]
@@ -170,6 +202,8 @@ class _InventoryItemOptional(TypedDict, total=False):
     channelId: str | None
     accessSource: Literal["public", "promoter", "partner", "hosted_link", "staff_override"]
     releaseId: str | None
+    channelPricingVersion: int | None
+    suite: InventoryItemSuite
 
 
 class InventoryItem(_InventoryItemOptional):
@@ -201,6 +235,11 @@ class HoldInspection(_HoldInspectionOptional):
     items: list[InventoryItem]
 
 
+class WebhookLastAnswer(TypedDict):
+    status: int
+    at: int
+
+
 class WebhookSubscription(TypedDict):
     id: str
     url: str
@@ -212,6 +251,12 @@ class WebhookSubscription(TypedDict):
     mode: Literal["live", "test"] | None
     environment: str | None
     uptime7d: float | None
+    status: Literal["active", "pending", "auto_paused", "paused"]
+    verifiedAt: int | None
+    pausedAt: int | None
+    failingSince: int | None
+    failedTries: int
+    lastAnswer: WebhookLastAnswer | None
 
 
 class WebhookList(TypedDict):
@@ -227,10 +272,26 @@ class WebhookEnvelope(TypedDict):
     sub: WebhookSubscription
 
 
+class _WebhookTestResultOptional(TypedDict, total=False):
+    responseBody: str | None
+    errorMessage: str
+
+
+class WebhookTestResult(_WebhookTestResultOptional):
+    status: int
+    ok: bool
+    event: str
+
+
+class WebhookTestEnvelope(TypedDict):
+    sub: WebhookSubscription
+    test: WebhookTestResult
+
+
 class WebhookDelivery(TypedDict):
     id: str
     at: int
-    event: WebhookEventName
+    event: WebhookEventName | Literal["ping"]
     ref: str | None
     status: int
     attempt: int

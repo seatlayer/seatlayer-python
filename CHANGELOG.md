@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.11.0 (2026-12-24)
+
+- Fixed: an answer cut half-way through its body came out as a raw `http.client.IncompleteRead`,
+  and a read was not retried. It is now a `SeatLayerConnectionError`, and reads and exact-replay
+  mutations retry it. A success that is not JSON is a `SeatLayerConnectionError` too.
+- Faster: the client keeps its connection open between reads, so a second read does not pay for a
+  new TLS handshake, and it asks for compressed answers. A single-attempt mutation still gets a
+  connection of its own, so a connection the server just closed can never leave a booking in doubt.
+  Safe to share between threads and forked workers. `SeatLayer.close()` closes them early.
+- `Retry-After` is honoured on a `503` as well as a `429`: up to 10 and 60 seconds. When the API
+  asks for longer, the error comes back at once instead of blocking your request for that long.
+- An idempotency key that ends in a line break is refused.
+- The `User-Agent` header carries the version (`seatlayer-python/0.11.0`).
+
 ## 0.9.0 (2026-11-11)
 
 - Season seats: `set_aside_season_block` (`POST /v1/seasons/:key/block`), `retrieve_season_block`

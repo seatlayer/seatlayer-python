@@ -7,6 +7,7 @@ client needs nothing ``urllib`` cannot do.
 
 from __future__ import annotations
 
+import http.client
 import json
 import random
 import re
@@ -18,6 +19,7 @@ import uuid
 from collections.abc import Callable
 from typing import Any
 
+from ._connections import ConnectionPool, Request, build_opener
 from .errors import SeatLayerConnectionError, error_from_response
 
 DEFAULT_BASE_URL = "https://api.seatlayer.io"
@@ -25,13 +27,19 @@ DEFAULT_MAX_RETRIES = 3
 DEFAULT_TIMEOUT = 30.0
 
 #: The API's own charset for Idempotency-Key.
-IDEMPOTENCY_KEY_PATTERN = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
+IDEMPOTENCY_KEY_PATTERN = re.compile(r"[A-Za-z0-9._:-]{1,128}")
 
 USER_AGENT = "seatlayer-python"
 
+#: The longest ``Retry-After`` the client sleeps through on its own, in seconds. A
+#: rate-limit window rolls over within a minute. A longer wait goes back to the caller as
+#: the error, which carries the number, instead of blocking a request handler for it.
+MAX_RATE_LIMIT_WAIT = 60.0
+MAX_UNAVAILABLE_WAIT = 10.0
+
 
 def assert_valid_idempotency_key(key: str) -> None:
-    if not IDEMPOTENCY_KEY_PATTERN.match(key):
+    if not IDEMPOTENCY_KEY_PATTERN.fullmatch(key):
         raise ValueError(
             f"Invalid Idempotency-Key {key!r}: allowed characters are "
             "A-Z a-z 0-9 . _ : - and the length must be 1-128."
@@ -47,14 +55,24 @@ def _is_retryable_status(status: int) -> bool:
     return status == 429 or status == 408 or 500 <= status < 600
 
 
-def _backoff_seconds(attempt: int, retry_after: float | None) -> float:
-    # The server's instruction wins — it knows when the window rolls over.
-    if retry_after is not None:
-        return retry_after
-    # Otherwise exponential with full jitter, so a fleet of workers limited at the
-    # same moment does not retry in lockstep and re-limit itself.
-    ceiling = min(8.0, 0.25 * (2**attempt))
-    return float(random.random() * ceiling)
+def _jitter_seconds(attempt: int) -> float:
+    """Exponential with full jitter.
+
+    A fleet of workers that failed at the same moment must not retry in lockstep.
+    """
+    return float(random.random() * min(8.0, 0.25 * (2**attempt)))
+
+
+def _retry_delay(status: int, attempt: int, retry_after: float | None) -> float | None:
+    """How long to wait before the next attempt.
+
+    ``None`` when the server asked for more than the client waits: an earlier attempt
+    could not succeed.
+    """
+    if retry_after is None:
+        return 1.0 if status == 429 else _jitter_seconds(attempt)
+    longest = MAX_RATE_LIMIT_WAIT if status == 429 else MAX_UNAVAILABLE_WAIT
+    return retry_after if retry_after <= longest else None
 
 
 class HttpClient:
@@ -78,11 +96,17 @@ class HttpClient:
         if not secret_key.startswith("sk_"):
             raise ValueError("A SeatLayer secret key starts with sk_live_ or sk_test_.")
 
+        # Imported here because the package imports this module before it has a version.
+        from . import __version__
+
+        self._user_agent = f"{USER_AGENT}/{__version__}"
         self._secret_key = secret_key
         self.base_url = base_url.rstrip("/")
         self._max_retries = max_retries
         self._timeout = timeout
-        self._transport = transport or self._urlopen
+        self._connections = ConnectionPool()
+        self._opener = build_opener(self._connections)
+        self._transport = transport or self._open
         self.mode = (
             "test"
             if secret_key.startswith("sk_test_")
@@ -91,9 +115,12 @@ class HttpClient:
             else "unknown"
         )
 
-    @staticmethod
-    def _urlopen(request: urllib.request.Request, timeout: float) -> Any:
-        return urllib.request.urlopen(request, timeout=timeout)
+    def _open(self, request: urllib.request.Request, timeout: float) -> Any:
+        return self._opener.open(request, timeout=timeout)
+
+    def close(self) -> None:
+        """Close the connections kept open for the next request."""
+        self._connections.close()
 
     def request(
         self,
@@ -206,7 +233,7 @@ class HttpClient:
             "Authorization": f"Bearer {self._secret_key}",
             # A text read still accepts JSON: that is how its errors arrive.
             "Accept": f"{text_accept}, application/json" if text_accept else "application/json",
-            "User-Agent": USER_AGENT,
+            "User-Agent": self._user_agent,
         }
         if body is not None and raw_body is not None:
             raise ValueError("body and raw_body are mutually exclusive")
@@ -230,7 +257,8 @@ class HttpClient:
         total_attempts = self._max_retries if is_read or header_replay else 1
         last_error: Exception | None = None
         for attempt in range(total_attempts):
-            request = urllib.request.Request(url, data=payload, headers=headers, method=method)
+            request = Request(url, data=payload, headers=headers, method=method)
+            request.reuse_connection = is_read or header_replay
             try:
                 with self._transport(request, self._timeout) as response:
                     raw = response.read()
@@ -238,12 +266,20 @@ class HttpClient:
                         return raw.decode("utf-8")
                     if response.status == 204 or not raw:
                         return None
-                    return json.loads(raw)
+                    try:
+                        return json.loads(raw)
+                    except ValueError as cause:
+                        raise SeatLayerConnectionError(
+                            f"{method} {path} answered {response.status} "
+                            "with a body that is not JSON."
+                        ) from cause
             except urllib.error.HTTPError as http_error:
-                raw = http_error.read()
+                # A cut or non-JSON error body still has its status, so it maps to the
+                # typed error below.
                 try:
+                    raw = http_error.read()
                     error_body = json.loads(raw) if raw else {}
-                except json.JSONDecodeError:
+                except (http.client.HTTPException, OSError, ValueError):
                     error_body = {}
                 if not isinstance(error_body, dict):
                     error_body = {}
@@ -255,16 +291,22 @@ class HttpClient:
                 status = http_error.status if http_error.status is not None else 500
 
                 if _is_retryable_status(status) and attempt < total_attempts - 1:
-                    time.sleep(_backoff_seconds(attempt, retry_after if status == 429 else None))
-                    continue
+                    delay = _retry_delay(status, attempt, retry_after)
+                    if delay is not None:
+                        time.sleep(delay)
+                        continue
 
-                raise error_from_response(status, error_body, request_id, retry_after) from None
-            except (urllib.error.URLError, TimeoutError, OSError) as cause:
+                raise error_from_response(
+                    status, error_body, request_id, 1.0 if retry_after is None else retry_after
+                ) from None
+            except (http.client.HTTPException, OSError) as cause:
+                # HTTPException is not an OSError: it is what an answer cut half-way
+                # through raises.
                 last_error = SeatLayerConnectionError(
                     f"Request to {method} {path} failed: {cause}"
                 )
                 if attempt < total_attempts - 1:
-                    time.sleep(_backoff_seconds(attempt, None))
+                    time.sleep(_jitter_seconds(attempt))
                     continue
                 raise last_error from cause
 
@@ -296,7 +338,8 @@ class HttpClient:
         return self.request("DELETE", path, **kwargs)
 
 
-def _parse_retry_after(headers: Any, body: dict[str, Any]) -> float:
+def _parse_retry_after(headers: Any, body: dict[str, Any]) -> float | None:
+    """Seconds the server asked for, or ``None`` when it did not say."""
     header = headers.get("Retry-After") if headers else None
     if header:
         try:
@@ -307,9 +350,9 @@ def _parse_retry_after(headers: Any, body: dict[str, Any]) -> float:
             pass
     # Fall back to the JSON field for routes that predate the headers.
     field = body.get("retryAfterSeconds")
-    if isinstance(field, (int, float)):
+    if isinstance(field, (int, float)) and field >= 0:
         return float(field)
-    return 1.0
+    return None
 
 
 def quote(value: str) -> str:

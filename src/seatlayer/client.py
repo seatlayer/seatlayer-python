@@ -64,6 +64,13 @@ class SeatLayer:
         """Dependency-aware readiness probe."""
         return self._http.get("/health/ready")
 
+    def close(self) -> None:
+        """Close the connections kept open between requests.
+
+        Optional: they also close on their own when the client is no longer used.
+        """
+        self._http.close()
+
     def request(self, method: str, path: str, **kwargs: Any) -> Any:
         """Escape hatch for surface this SDK does not wrap yet.
 

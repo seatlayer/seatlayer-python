@@ -9,10 +9,12 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
+from .guests import Guests
 from .http import DEFAULT_BASE_URL, DEFAULT_MAX_RETRIES, DEFAULT_TIMEOUT, HttpClient
 from .resources import (
     Channels,
     Charts,
+    Customers,
     Events,
     EventSeries,
     Holders,
@@ -53,6 +55,8 @@ class SeatLayer:
         self.performance_groups = PerformanceGroups(self._http)
         self.seasons = Seasons(self._http)
         self.holders = Holders(self._http)
+        self.customers = Customers(self._http)
+        self.guests = Guests(self._http)
         self.orders = Orders(self._http)
         self.event_series = EventSeries(self._http)
         self.channels = Channels(self._http)
@@ -63,6 +67,10 @@ class SeatLayer:
     def ready(self) -> Any:
         """Dependency-aware readiness probe."""
         return self._http.get("/health/ready")
+
+    def retrieve_me(self) -> Any:
+        """Check the secret key and read the organization, mode and scopes it belongs to."""
+        return self._http.get("/v1/me")
 
     def close(self) -> None:
         """Close the connections kept open between requests.

@@ -253,6 +253,29 @@ class Charts:
         """Publish the draft. Events can only be created from a published chart."""
         return self._http.post(f"/v1/charts/{quote(chart_id)}/publish")
 
+    def create_panorama_manifest_job(
+        self,
+        chart_id: str,
+        text: str,
+        format: str,
+        expected_updated_at: int,
+    ) -> Any:
+        """Start a job that adds seat-view panoramas to a chart draft from a CSV or JSON manifest.
+
+        Sending the same manifest again for the same draft answers the job that is already
+        there. Sent once.
+
+        ``format`` is ``"csv"`` or ``"json"``.
+        """
+        return self._http.post(
+            f"/v1/charts/{quote(chart_id)}/panorama-manifests",
+            body={"text": text, "format": format, "expectedUpdatedAt": expected_updated_at},
+        )
+
+    def retrieve_panorama_manifest_job(self, chart_id: str, job_id: str) -> Any:
+        """Read a panorama manifest job's state and rows."""
+        return self._http.get(f"/v1/charts/{quote(chart_id)}/panorama-manifests/{quote(job_id)}")
+
 
 class Templates:
     """Versioned catalog templates that can be instantiated as draft charts."""
@@ -470,6 +493,48 @@ class Events:
     def archive(self, event_key: str) -> Any:
         return self._http.post(f"/v1/events/{quote(event_key)}/archive")
 
+    def unarchive(self, event_key: str) -> Any:
+        """Restore an archived event.
+
+        Buyer sales stay paused until you open them again. Sent once.
+        """
+        return self._http.post(f"/v1/events/{quote(event_key)}/unarchive")
+
+    def end(self, event_key: str) -> Any:
+        """End an event: no more sales anywhere, the box office included. Sent once."""
+        return self._http.post(f"/v1/events/{quote(event_key)}/end")
+
+    def copy(
+        self,
+        event_key: str,
+        name: str | None = None,
+        slug: str | None = None,
+        starts_at: int | None | _Unset = _UNSET,
+        copy_blocks: bool | None = None,
+        copy_channels: bool | None = None,
+        idempotency_key: str | None = None,
+    ) -> Any:
+        """Copy an event and its settings, and optionally its blocked seats and channels.
+
+        Retried safely with one Idempotency-Key.
+
+        Times are epoch milliseconds. Pass ``None`` for ``starts_at`` to leave the copy
+        without a start.
+        """
+        body = _fields((
+            ("name", name),
+            ("slug", slug),
+            ("copyBlocks", copy_blocks),
+            ("copyChannels", copy_channels),
+        ), (
+            ("startsAt", starts_at),
+        ))
+        return self._http.post_with_header_replay(
+            f"/v1/events/{quote(event_key)}/duplicate",
+            body=body or None,
+            idempotency_key=idempotency_key,
+        )
+
     def list_ticket_releases(self, event_key: str) -> TicketReleaseList:
         return cast(
             TicketReleaseList,
@@ -678,6 +743,134 @@ class Events:
     def delete_event_discount_code(self, event_key: str, code_id: str) -> None:
         """Delete a discount code nobody has used."""
         self._http.delete(f"/v1/events/{quote(event_key)}/discount-codes/{quote(code_id)}")
+
+    def retrieve_event_pricing(self, event_key: str) -> Any:
+        """Read the event's ticket-type prices and their revision."""
+        return self._http.get(f"/v1/events/{quote(event_key)}/pricing")
+
+    def update_event_pricing(
+        self,
+        event_key: str,
+        expected_revision: int,
+        categories: Sequence[dict[str, Any]],
+    ) -> Any:
+        """Replace the event's ticket-type prices.
+
+        Send every category once. The expected revision stops two writers overwriting each
+        other. Sent once.
+
+        Each of ``categories`` takes ``key``, and optionally ``price``, ``tiers``.
+        """
+        return self._http.put(
+            f"/v1/events/{quote(event_key)}/pricing",
+            body={"expectedRevision": expected_revision, "categories": categories},
+        )
+
+    def list_seat_prices(self, event_key: str) -> Any:
+        """List the seats that have their own price."""
+        return self._http.get(f"/v1/events/{quote(event_key)}/seat-prices")
+
+    def update_seat_prices(
+        self,
+        event_key: str,
+        expected_revision: int,
+        set: Sequence[dict[str, Any]] | None = None,
+        clear: Sequence[str] | None = None,
+    ) -> Any:
+        """Set or clear the price of single seats.
+
+        Send only the seats that change. Clears apply before sets. Sent once.
+
+        Each of ``set`` takes ``labels``, and optionally ``price``, ``tiers``.
+        """
+        body = _fields((
+            ("expectedRevision", expected_revision),
+            ("set", set),
+            ("clear", clear),
+        ))
+        return self._http.patch(f"/v1/events/{quote(event_key)}/seat-prices", body=body)
+
+    def delete_seat_prices(self, event_key: str, expected_revision: int) -> Any:
+        """Clear every seat's own price. Sent once."""
+        return self._http.delete(
+            f"/v1/events/{quote(event_key)}/seat-prices",
+            body={"expectedRevision": expected_revision},
+        )
+
+    def list_event_group_discounts(self, event_key: str) -> Any:
+        """List the event's group discounts."""
+        return self._http.get(f"/v1/events/{quote(event_key)}/group-discounts")
+
+    def replace_event_group_discounts(
+        self,
+        event_key: str,
+        group_discounts: Sequence[dict[str, Any]],
+    ) -> Any:
+        """Replace the event's group discounts.
+
+        A discount left out is gone; orders that used it stay as they are. Sent once.
+
+        Each of ``group_discounts`` takes ``minTickets``, ``kind``, and optionally ``id``,
+        ``percent``, ``amountMinor``, ``ticketTypes``, ``startsAt``, ``endsAt``.
+        """
+        return self._http.put(
+            f"/v1/events/{quote(event_key)}/group-discounts",
+            body={"groupDiscounts": group_discounts},
+        )
+
+    def retrieve_event_group_bookings(self, event_key: str) -> Any:
+        """Read the event's group booking settings."""
+        return self._http.get(f"/v1/events/{quote(event_key)}/group-bookings")
+
+    def update_event_group_bookings(
+        self,
+        event_key: str,
+        enabled: bool | None = None,
+        min_seats: int | None = None,
+        max_seats: int | None = None,
+        first_payment_percent: int | None | _Unset = _UNSET,
+        pay_by_days: int | None = None,
+        max_unpaid_seats: int | None = None,
+    ) -> Any:
+        """Change the event's group booking settings.
+
+        A setting left out stays as it is. Sent once.
+
+        Pass ``None`` for ``first_payment_percent`` when a group pays for every seat at
+        once.
+        """
+        body = _fields((
+            ("enabled", enabled),
+            ("minSeats", min_seats),
+            ("maxSeats", max_seats),
+            ("payByDays", pay_by_days),
+            ("maxUnpaidSeats", max_unpaid_seats),
+        ), (
+            ("firstPaymentPercent", first_payment_percent),
+        ))
+        return self._http.put(f"/v1/events/{quote(event_key)}/group-bookings", body=body)
+
+    def list_event_groups(self, event_key: str) -> Any:
+        """List the event's groups with what is paid and still to pay."""
+        return self._http.get(f"/v1/events/{quote(event_key)}/group-bookings/groups")
+
+    def send_group_leader_link(self, event_key: str, group_id: str) -> Any:
+        """Email a group's leader a new link and end the old one. Sent once."""
+        return self._http.post(
+            f"/v1/events/{quote(event_key)}/group-bookings/groups/{quote(group_id)}/new-link",
+        )
+
+    def list_event_check_ins(
+        self,
+        event_key: str,
+        cursor: str | None = None,
+        limit: int | None = None,
+    ) -> Any:
+        """List the tickets let in at the door, newest first."""
+        return self._http.get(
+            f"/v1/events/{quote(event_key)}/check-ins",
+            query={"cursor": cursor, "limit": limit},
+        )
 
 
 class Inventory:
@@ -910,6 +1103,39 @@ class Inventory:
     def unblock_all(self, event_key: str) -> Any:
         return self._http.post(self._path(event_key, "/unblock-all"))
 
+    def block_best_available(
+        self,
+        event_key: str,
+        qty: int,
+        release_at: int,
+        block_ref: str,
+        category_key: str | None = None,
+        zone_id: str | None = None,
+        near_labels: Sequence[str] | None = None,
+        prefer_aisle: bool | None = None,
+        channel_ids: Sequence[str] | None = None,
+        ignore_channel_restrictions: bool | None = None,
+        reason: str | None = None,
+    ) -> Any:
+        """Pick the best free objects and block them until a set time. Sent once.
+
+        Times are epoch milliseconds. Send the same ``block_ref`` with the labels to book
+        these seats later.
+        """
+        body = _fields((
+            ("qty", qty),
+            ("releaseAt", release_at),
+            ("blockRef", block_ref),
+            ("categoryKey", category_key),
+            ("zoneId", zone_id),
+            ("nearLabels", near_labels),
+            ("preferAisle", prefer_aisle),
+            ("channelIds", channel_ids),
+            ("ignoreChannelRestrictions", ignore_channel_restrictions),
+            ("reason", reason),
+        ))
+        return self._http.post(self._path(event_key, "/best-available-block"), body=body)
+
     def retrieve_availability(self, event_key: str) -> Any:
         return self._http.get(self._path(event_key, "/availability"))
 
@@ -941,6 +1167,53 @@ class Inventory:
             raise ValueError("booking_ref is required and must be a non-empty stable reference")
         return self._http.get(
             self._path(event_key, f"/bookings/{quote(booking_ref)}")
+        )
+
+    def put_up_for_resale(
+        self,
+        event_key: str,
+        objects: Sequence[str],
+        listing_id: str | None = None,
+    ) -> Any:
+        """Put booked objects up for resale. Sent once."""
+        body = _fields((
+            ("objects", objects),
+            ("listingId", listing_id),
+        ))
+        return self._http.put(self._path(event_key, "/actions/put-up-for-resale"), body=body)
+
+    def remove_from_resale(self, event_key: str, objects: Sequence[str]) -> Any:
+        """Take objects off the resale market. Sent once."""
+        return self._http.put(
+            self._path(event_key, "/actions/remove-from-resale"),
+            body={"objects": objects},
+        )
+
+    def list_resale_listings(self, event_key: str) -> Any:
+        """List the objects on the resale market now."""
+        return self._http.get(self._path(event_key, "/resale-listings"))
+
+    def retrieve_resale_summary(self, event_key: str, since: int | None = None) -> Any:
+        """Count the resale market, and the seats resold since a time.
+
+        Times are epoch milliseconds.
+        """
+        return self._http.get(self._path(event_key, "/resale-summary"), query={"since": since})
+
+    def list_booking_changes(
+        self,
+        event_key: str,
+        after: int | None = None,
+        limit: int | None = None,
+    ) -> Any:
+        """List booking and cancellation activity after a checkpoint, oldest first.
+
+        Keep the ``checkpoint`` of one answer and send it as ``after`` the next time to read
+        only what is new.
+        """
+        return self._http.get(
+            self._path(event_key, "/booking-changes"),
+            query={"after": after, "limit": limit},
         )
 
 
@@ -1350,6 +1623,14 @@ class Webhooks:
     def delete(self, webhook_id: str) -> Any:
         return self._http.delete(f"/v1/webhooks/{quote(webhook_id)}")
 
+    def rotate_secret(self, webhook_id: str) -> Any:
+        """Replace a webhook's signing secret.
+
+        The new secret is returned once; the webhook and its history stay as they are. Sent
+        once.
+        """
+        return self._http.post(f"/v1/webhooks/{quote(webhook_id)}/rotate-secret")
+
     def list_deliveries(
         self,
         webhook_id: str,
@@ -1365,6 +1646,12 @@ class Webhooks:
                 f"/v1/webhooks/{quote(webhook_id)}/deliveries",
                 query={"limit": limit, "status": status, "before": before},
             ),
+        )
+
+    def replay_delivery(self, webhook_id: str, delivery_id: str) -> Any:
+        """Send one stored delivery again, to its own webhook only. Sent once."""
+        return self._http.post(
+            f"/v1/webhooks/{quote(webhook_id)}/deliveries/{quote(delivery_id)}/retry",
         )
 
     @classmethod
@@ -1470,6 +1757,39 @@ class PerformanceGroups:
 
     def retrieve(self, performance_group_key: str) -> Any:
         return self._http.get(self._path(performance_group_key))
+
+    def update(
+        self,
+        performance_group_key: str,
+        expected_revision: int,
+        name: str | None = None,
+        external_ref: str | None | _Unset = _UNSET,
+        selection_mode: str | None = None,
+        audience: str | None = None,
+        sales_state: str | None = None,
+        checkout_mode: str | None | _Unset = _UNSET,
+    ) -> Any:
+        """Update a performance group's name and sales settings.
+
+        The expected revision stops two writers overwriting each other. Sent once.
+
+        ``selection_mode`` is ``"same_seat"`` or ``"per_performance"``. ``audience`` is
+        ``"private"``, ``"unlisted"`` or ``"public"``. ``sales_state`` is ``"closed"``,
+        ``"open"`` or ``"paused"``. ``checkout_mode`` is ``"seatlayer"`` or
+        ``"integrator"``. Pass ``None`` for ``external_ref`` or ``checkout_mode`` to clear
+        it.
+        """
+        body = _fields((
+            ("expectedRevision", expected_revision),
+            ("name", name),
+            ("selectionMode", selection_mode),
+            ("audience", audience),
+            ("salesState", sales_state),
+        ), (
+            ("externalRef", external_ref),
+            ("checkoutMode", checkout_mode),
+        ))
+        return self._http.patch(self._path(performance_group_key), body=body)
 
     def delete(self, performance_group_key: str) -> None:
         """Delete a draft only. Activated runs remain available for audit."""
@@ -2751,6 +3071,50 @@ class Seasons:
             ),
             idempotency_key=idempotency_key,
         )
+
+
+class Customers:
+    """Sign customers in to your ticket site from your own website, and out again."""
+
+    def __init__(self, http: HttpClient) -> None:
+        self._http = http
+
+    def create_customer_handoff(
+        self,
+        email: str,
+        name: str | None = None,
+        member_id: str | None = None,
+        return_path: str | None = None,
+        host: str | None = None,
+    ) -> Any:
+        """Make a one-use link that signs a customer in to your ticket site.
+
+        Send only an email address your own site has confirmed. The link works once, for 60
+        seconds. Sent once.
+        """
+        body = _fields((
+            ("email", email),
+            ("name", name),
+            ("memberId", member_id),
+            ("returnPath", return_path),
+            ("host", host),
+        ))
+        return self._http.post("/v1/customer-handoffs", body=body)
+
+    def revoke_customer_handoffs(
+        self,
+        member_id: str | None = None,
+        email: str | None = None,
+    ) -> Any:
+        """Sign a customer out of your ticket site and end their unused links.
+
+        Name the customer by ``member_id`` or by ``email``. Sent once.
+        """
+        body = _fields((
+            ("memberId", member_id),
+            ("email", email),
+        ))
+        return self._http.post("/v1/customer-handoffs/revoke", body=body)
 
 
 class Holders:

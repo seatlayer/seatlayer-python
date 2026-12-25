@@ -1008,13 +1008,15 @@ class Inventory:
         idempotency_key: str | None = None,
         near_labels: Sequence[str] | None = None,
         prefer_aisle: bool | None = None,
+        accessibility: Sequence[str] | None = None,
     ) -> Any:
         """Ask us to pick the best free objects and hold them.
 
         The picker is the one the buyer widget uses, so a phone order and a web
         order get the same answer for the same inventory. ``qty`` above the server
         cap is clamped, not rejected. ``near_labels`` picks seats close to these ones,
-        and ``prefer_aisle`` starts from the aisle.
+        and ``prefer_aisle`` starts from the aisle. ``accessibility`` picks only seats with
+        at least one of these needs, such as ``["wheelchair"]``.
         """
         body: dict[str, Any] = {"qty": qty}
         for key, value in (
@@ -1026,6 +1028,7 @@ class Inventory:
             ("reason", reason),
             ("nearLabels", near_labels),
             ("preferAisle", prefer_aisle),
+            ("accessibility", accessibility),
         ):
             if value is not None:
                 body[key] = value
@@ -1048,13 +1051,15 @@ class Inventory:
         idempotency_key: str | None = None,
         near_labels: Sequence[str] | None = None,
         prefer_aisle: bool | None = None,
+        accessibility: Sequence[str] | None = None,
     ) -> Any:
         """Pick and book in one call — the box-office shape.
 
         Prefer this over hold-then-book when payment is already taken: a failure
         between two calls would strand inventory until the TTL expired.
         ``near_labels`` picks seats close to these ones, and ``prefer_aisle`` starts
-        from the aisle.
+        from the aisle. ``accessibility`` picks only seats with at least one of these
+        needs, such as ``["wheelchair"]``.
         """
         booking_ref = booking_ref.strip()
         if not booking_ref:
@@ -1068,6 +1073,7 @@ class Inventory:
             ("reason", reason),
             ("nearLabels", near_labels),
             ("preferAisle", prefer_aisle),
+            ("accessibility", accessibility),
         ):
             if value is not None:
                 body[key] = value
@@ -1212,11 +1218,13 @@ class Inventory:
         channel_ids: Sequence[str] | None = None,
         ignore_channel_restrictions: bool | None = None,
         reason: str | None = None,
+        accessibility: Sequence[str] | None = None,
     ) -> Any:
         """Pick the best free objects and block them until a set time. Sent once.
 
         Times are epoch milliseconds. Send the same ``block_ref`` with the labels to book
-        these seats later.
+        these seats later. ``accessibility`` picks only seats with at least one of these
+        needs, such as ``["wheelchair"]``.
         """
         body = _fields((
             ("qty", qty),
@@ -1226,6 +1234,7 @@ class Inventory:
             ("zoneId", zone_id),
             ("nearLabels", near_labels),
             ("preferAisle", prefer_aisle),
+            ("accessibility", accessibility),
             ("channelIds", channel_ids),
             ("ignoreChannelRestrictions", ignore_channel_restrictions),
             ("reason", reason),

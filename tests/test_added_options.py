@@ -90,20 +90,42 @@ CASES: dict[str, Case] = {
     ),
     "hold_best_available": (
         lambda sdk: sdk.inventory.hold_best_available(
-            "ev_1", 2, near_labels=["A-1"], prefer_aisle=True, idempotency_key="hold-1"
+            "ev_1",
+            2,
+            near_labels=["A-1"],
+            prefer_aisle=True,
+            accessibility=["wheelchair"],
+            idempotency_key="hold-1",
         ),
         "POST",
         "/v1/events/ev_1/best-available",
-        {"qty": 2, "nearLabels": ["A-1"], "preferAisle": True},
+        {
+            "qty": 2,
+            "nearLabels": ["A-1"],
+            "preferAisle": True,
+            "accessibility": ["wheelchair"],
+        },
         "hold-1",
     ),
     "book_best_available": (
         lambda sdk: sdk.inventory.book_best_available(
-            "ev_1", 2, "order-1", near_labels=["A-1"], prefer_aisle=True, idempotency_key="book-1"
+            "ev_1",
+            2,
+            "order-1",
+            near_labels=["A-1"],
+            prefer_aisle=True,
+            accessibility=["wheelchair"],
+            idempotency_key="book-1",
         ),
         "POST",
         "/v1/events/ev_1/best-available-book",
-        {"qty": 2, "bookingRef": "order-1", "nearLabels": ["A-1"], "preferAisle": True},
+        {
+            "qty": 2,
+            "bookingRef": "order-1",
+            "nearLabels": ["A-1"],
+            "preferAisle": True,
+            "accessibility": ["wheelchair"],
+        },
         "book-1",
     ),
     "book": (

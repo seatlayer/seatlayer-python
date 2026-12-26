@@ -334,6 +334,12 @@ class DesignerOwnIdInput(_DesignerOwnIdOptional):
     externalRef: str
 
 
+class DesignerPersonInput(TypedDict):
+    """Who a Designer session is for, by your own id."""
+
+    externalRef: str
+
+
 class DesignerSafeModeOptionsInput(TypedDict, total=False):
     allowDeletingObjects: bool
     allowEditingAreaCapacity: bool

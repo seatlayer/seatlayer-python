@@ -918,12 +918,14 @@ class TestWireContracts:
             allowed_origin="https://app.example",
             workspace={"externalRef": "club_42", "name": "City Rovers"},
             chart={"externalRef": "main-ground"},
+            person={"externalRef": "user_42"},
         )
 
         assert json.loads(calls[0].data) == {
             "allowedOrigin": "https://app.example",
             "workspace": {"externalRef": "club_42", "name": "City Rovers"},
             "chart": {"externalRef": "main-ground"},
+            "person": {"externalRef": "user_42"},
         }
         with pytest.raises(ValueError, match="allowed_origin"):
             sdk.sessions.create_designer_session("ws_1", "c_1")

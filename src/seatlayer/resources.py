@@ -17,6 +17,7 @@ from .types import (
     AccessLinkRevokeResult,
     ChannelPriceOverride,
     DesignerOwnIdInput,
+    DesignerPersonInput,
     DesignerSafeModeOptionsInput,
     DesignerSessionEnvelope,
     DiscountCodeTicketType,
@@ -1712,13 +1713,15 @@ class Sessions:
         locale: str | None = None,
         workspace: DesignerOwnIdInput | None = None,
         chart: DesignerOwnIdInput | None = None,
+        person: DesignerPersonInput | None = None,
     ) -> DesignerSessionEnvelope:
         """Mint a designer token so an organiser can edit a chart inside your UI.
 
         Name the workspace and the chart by SeatLayer's ids, or by your own with
         ``workspace={"externalRef": ..., "name": ...}`` and ``chart=``: the first call
         with a new id makes them. ``locale`` sets the Designer's language, for example
-        ``"de"``.
+        ``"de"``. ``person={"externalRef": ...}`` says who the session is for, by your own
+        id, never a name or an email address. Copilot shows only with it.
         """
         if not allowed_origin:
             raise ValueError("allowed_origin is required")
@@ -1728,6 +1731,7 @@ class Sessions:
             ("workspace", workspace),
             ("chartId", chart_id),
             ("chart", chart),
+            ("person", person),
             ("authority", authority),
             ("canPublish", can_publish),
             ("mode", mode),
@@ -2939,6 +2943,28 @@ class Seasons:
             "PUT",
             self._path(season_key, "/standing-areas"),
             body={"areas": list(areas)},
+            idempotency_key=idempotency_key,
+        )
+
+    def list_season_tables(self, season_key: str) -> Any:
+        """List the floor plan's whole tables by category and which of them the Season sells."""
+        return self._http.get(self._path(season_key, "/tables"))
+
+    def replace_season_tables(
+        self,
+        season_key: str,
+        category_keys: Sequence[str],
+        idempotency_key: str | None = None,
+    ) -> Any:
+        """Choose the categories whose whole tables a Season sells.
+
+        An empty list keeps every whole table for single tickets. Retried safely with
+        one Idempotency-Key.
+        """
+        return self._http.mutation_with_header_replay(
+            "PUT",
+            self._path(season_key, "/tables"),
+            body={"categoryKeys": list(category_keys)},
             idempotency_key=idempotency_key,
         )
 

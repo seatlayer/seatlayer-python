@@ -2394,12 +2394,15 @@ class Seasons:
         purpose: Literal["sale", "rehearsal"] | None = None,
         buyer_email: str | None | _Unset = _UNSET,
         buyer_name: str | None | _Unset = _UNSET,
+        channel_ids: Sequence[str] | None = None,
     ) -> Any:
         """Mint a browser token for the Season picker.
 
         ``plan_activation_id`` picks the package when more than one is published, and
         ``purpose="rehearsal"`` tries the sale before it opens. ``buyer_email`` and
-        ``buyer_name`` prefill SeatLayer checkout.
+        ``buyer_name`` prefill SeatLayer checkout. ``channel_ids`` names the Season
+        channels this buyer may take seats from, up to 20, each with ``accessIntent``
+        ``server``. ``include_public`` may be ``False`` only beside it.
         """
         body = _fields(
             (
@@ -2408,6 +2411,7 @@ class Seasons:
                 ("expiresInSeconds", expires_in_seconds),
                 ("planActivationId", plan_activation_id),
                 ("purpose", purpose),
+                ("channelIds", None if channel_ids is None else list(channel_ids)),
             ),
             (
                 ("maxQuantity", max_quantity),
@@ -2966,6 +2970,129 @@ class Seasons:
             self._path(season_key, "/tables"),
             body={"categoryKeys": list(category_keys)},
             idempotency_key=idempotency_key,
+        )
+
+    def list_season_channels(self, season_key: str) -> Any:
+        """List the Season's sales channels, with what each keeps, sold and earned."""
+        return self._http.get(self._path(season_key, "/channels"))
+
+    def create_season_channel(
+        self,
+        season_key: str,
+        name: str,
+        access_intent: Literal["hosted_link", "internal", "server", "none"] | None = None,
+        release_at: int | None = None,
+        idempotency_key: str | None = None,
+    ) -> Any:
+        """Create a Season sales channel: the same seats kept on every date.
+
+        ``access_intent`` says who sells its seats, and at ``release_at`` (epoch
+        milliseconds) its free seats go back to Public sale by themselves. Retried safely
+        with one Idempotency-Key.
+        """
+        return self._http.mutation_with_header_replay(
+            "POST",
+            self._path(season_key, "/channels"),
+            body=_fields(
+                (("name", name), ("accessIntent", access_intent), ("releaseAt", release_at)), ()
+            ),
+            idempotency_key=idempotency_key,
+        )
+
+    def update_season_channel(
+        self,
+        season_key: str,
+        channel_id: str,
+        name: str | None = None,
+        access_intent: Literal["hosted_link", "internal", "server", "none"] | None = None,
+        release_at: int | None | _Unset = _UNSET,
+    ) -> Any:
+        """Change a Season channel.
+
+        ``release_at=None`` keeps its seats until you give them back.
+        """
+        return self._http.patch(
+            self._path(season_key, f"/channels/{quote(channel_id)}"),
+            body=_fields(
+                (("name", name), ("accessIntent", access_intent)), (("releaseAt", release_at),)
+            ),
+        )
+
+    def list_season_channel_seats(self, season_key: str) -> Any:
+        """List the seat labels of each channel. Seats on Public sale are not in it."""
+        return self._http.get(self._path(season_key, "/channels/seats"))
+
+    def update_season_channel_assignments(
+        self, season_key: str, channel_id: str | None, labels: Sequence[str]
+    ) -> Any:
+        """Give seats to a channel on every date, or back to Public sale with ``None``.
+
+        At most 5,000 seats a call. ``refused`` names each seat that stayed where it was.
+        """
+        return self._http.post(
+            self._path(season_key, "/channels/assignments"),
+            body={"channelId": channel_id, "labels": list(labels)},
+        )
+
+    def give_back_season_channel_seats(self, season_key: str, channel_id: str) -> Any:
+        """Give a channel's free seats back to Public sale on every date. The channel stays."""
+        return self._http.post(
+            self._path(season_key, f"/channels/{quote(channel_id)}/give-back")
+        )
+
+    def archive_season_channel(self, season_key: str, channel_id: str) -> Any:
+        """End a channel: its private links stop and its free seats go back to Public sale."""
+        return self._http.post(self._path(season_key, f"/channels/{quote(channel_id)}/archive"))
+
+    def create_season_access_link(
+        self,
+        season_key: str,
+        channel_id: str,
+        label: str | None = None,
+        include_public: bool | None = None,
+        expires_at: int | None = None,
+        max_redemptions: int | None = None,
+        max_quantity: int | None = None,
+        session_ttl_seconds: int | None = None,
+        reason: str | None = None,
+    ) -> AccessLinkReveal:
+        """Create a private link that sells the channel's seats.
+
+        Its URL is revealed only once, so store it at once. This call is sent once.
+        """
+        body = _fields(
+            (
+                ("label", label),
+                ("includePublic", include_public),
+                ("expiresAt", expires_at),
+                ("maxRedemptions", max_redemptions),
+                ("maxQuantity", max_quantity),
+                ("sessionTtlSeconds", session_ttl_seconds),
+                ("reason", reason),
+            ),
+            (),
+        )
+        return cast(
+            AccessLinkReveal,
+            self._http.post(
+                self._path(season_key, f"/channels/{quote(channel_id)}/access-links"), body=body
+            ),
+        )
+
+    def list_season_access_links(self, season_key: str, channel_id: str) -> Any:
+        """List a channel's private links. Never the address itself."""
+        return self._http.get(self._path(season_key, f"/channels/{quote(channel_id)}/access-links"))
+
+    def revoke_season_access_link(
+        self, season_key: str, channel_id: str, link_id: str, end_active_sessions: bool = False
+    ) -> Any:
+        """Turn a private link off.
+
+        ``end_active_sessions=True`` also ends the visits of buyers who opened it before.
+        """
+        return self._http.delete(
+            self._path(season_key, f"/channels/{quote(channel_id)}/access-links/{quote(link_id)}"),
+            query={"endActiveSessions": "1" if end_active_sessions else None},
         )
 
     def list_season_prices(self, season_key: str) -> Any:

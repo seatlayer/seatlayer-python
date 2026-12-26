@@ -36,7 +36,7 @@ class FakeResponse(io.BytesIO):
 CSV = "holder,email\r\nA. Fan,fan@example.com\r\n"
 
 
-def test_maps_all_94_season_operations_and_replay_classes() -> None:
+def test_maps_all_104_season_operations_and_replay_classes() -> None:
     calls: list[Any] = []
 
     def transport(request: Any, _timeout: float) -> FakeResponse:
@@ -186,8 +186,20 @@ def test_maps_all_94_season_operations_and_replay_classes() -> None:
     )
     seasons.list_season_tables(key)
     seasons.replace_season_tables(key, ["club_tables"], idempotency_key="tables-1")
+    seasons.list_season_channels(key)
+    seasons.create_season_channel(
+        key, "Members", "hosted_link", 1812960000000, idempotency_key="channel-1"
+    )
+    seasons.update_season_channel(key, "chn/1", release_at=None)
+    seasons.list_season_channel_seats(key)
+    seasons.update_season_channel_assignments(key, None, ["F-1", "F-2"])
+    seasons.give_back_season_channel_seats(key, "chn/1")
+    seasons.archive_season_channel(key, "chn/1")
+    seasons.create_season_access_link(key, "chn/1", label="Newsletter", max_quantity=4)
+    seasons.list_season_access_links(key, "chn/1")
+    seasons.revoke_season_access_link(key, "chn/1", "lnk/1", end_active_sessions=True)
 
-    assert len(calls) == 94
+    assert len(calls) == 104
     actual = [(call.method, call.full_url.removeprefix("https://api.seatlayer.io")) for call in calls]
     assert actual == [
         ("GET", "/v1/seasons?workspaceId=ws+1&structureState=draft&limit=20&cursor=c%2F1"),
@@ -284,6 +296,16 @@ def test_maps_all_94_season_operations_and_replay_classes() -> None:
         ("PUT", "/v1/seasons/sea%2Fa/standing-areas"),
         ("GET", "/v1/seasons/sea%2Fa/tables"),
         ("PUT", "/v1/seasons/sea%2Fa/tables"),
+        ("GET", "/v1/seasons/sea%2Fa/channels"),
+        ("POST", "/v1/seasons/sea%2Fa/channels"),
+        ("PATCH", "/v1/seasons/sea%2Fa/channels/chn%2F1"),
+        ("GET", "/v1/seasons/sea%2Fa/channels/seats"),
+        ("POST", "/v1/seasons/sea%2Fa/channels/assignments"),
+        ("POST", "/v1/seasons/sea%2Fa/channels/chn%2F1/give-back"),
+        ("POST", "/v1/seasons/sea%2Fa/channels/chn%2F1/archive"),
+        ("POST", "/v1/seasons/sea%2Fa/channels/chn%2F1/access-links"),
+        ("GET", "/v1/seasons/sea%2Fa/channels/chn%2F1/access-links"),
+        ("DELETE", "/v1/seasons/sea%2Fa/channels/chn%2F1/access-links/lnk%2F1?endActiveSessions=1"),
     ]
     assert calls[26].data is None
 
@@ -368,6 +390,16 @@ def test_maps_all_94_season_operations_and_replay_classes() -> None:
         {"areas": [{"areaId": "north", "maxPlaces": 250}, {"areaId": "south"}]},
         None,
         {"categoryKeys": ["club_tables"]},
+        None,
+        {"name": "Members", "accessIntent": "hosted_link", "releaseAt": 1812960000000},
+        {"releaseAt": None},
+        None,
+        {"channelId": None, "labels": ["F-1", "F-2"]},
+        None,
+        None,
+        {"label": "Newsletter", "maxQuantity": 4},
+        None,
+        None,
     ]
 
     # CSV exports hand back the body as text; the 204 delete hands back nothing.
@@ -379,13 +411,14 @@ def test_maps_all_94_season_operations_and_replay_classes() -> None:
     caller_keys = {
         48: "from-season-1", 50: "perf-1", 51: "attach-1", 52: "perf-del-1", 53: "plan-upd-1",
         80: "refund-date-1", 86: "renew-1", 87: "block-1", 91: "areas-1", 93: "tables-1",
+        95: "channel-1",
     }
     for index, expected_key in caller_keys.items():
         assert calls[index].get_header("Idempotency-key") == expected_key
 
     replay_indexes = {
         2, 4, 5, 10, 18, 27, 29, 38,
-        48, 50, 51, 52, 53, 54, 55, 56, 58, 60, 61, 62, 66, 67, 68, 80, 81, 86, 87, 89, 91, 93,
+        48, 50, 51, 52, 53, 54, 55, 56, 58, 60, 61, 62, 66, 67, 68, 80, 81, 86, 87, 89, 91, 93, 95,
     }
     for index, request in enumerate(calls):
         headers = {name.lower(): value for name, value in request.header_items()}

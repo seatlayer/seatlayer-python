@@ -99,7 +99,7 @@ if os.environ.get("ENV") == "production" and seatlayer.mode != "live":
 
 ## Season tickets (Fixed Renewable Seasons)
 
-`seatlayer.seasons` has all 90 season operations: seasons and their packages, dates and
+`seatlayer.seasons` has all 92 season operations: seasons and their packages, dates and
 package prices (per price type: `adult`, `child`, `concession`, `senior`, `student`), sales
 windows, checkout tests, buyer sessions and booking, holder imports and the holder list,
 season orders, renewals (offers, quotes, intents, checkouts and hosted renewal links), date
@@ -413,6 +413,9 @@ designer = seatlayer.sessions.create_designer_session(
 # The API response is an envelope; hand designer["session"]["token"] to the embed.
 ```
 
+You can name both by your own ids instead: `workspace={"externalRef": "club_42"}` and
+`chart={"externalRef": "main-ground"}`. The first call with a new id makes them.
+
 For safe-mode embeds, pass `mode="safe"` with `safe_mode_options`; feature policy is passed with
 `features` and the returned settings live under `designer["session"]`.
 
@@ -496,7 +499,7 @@ you set yourself is never passed.
 | Call | After a lost answer or a 5xx |
 | --- | --- |
 | Reads | Sent again |
-| The 49 changes with exact header replay (below), refunds among them | Sent again with the same `Idempotency-Key`. While the first try is still running, the SDK waits for its answer |
+| The 50 changes with exact header replay (below), refunds among them | Sent again with the same `Idempotency-Key`. While the first try is still running, the SDK waits for its answer |
 | `inventory.hold`, `inventory.hold_best_available` | Sent again with a key made for that call, so you get the hold the first try made. A hold with `replace_hold_id` is sent once |
 | `inventory.book`, `inventory.box_office_book` | Sent again: one `booking_ref` books each seat once |
 | `seasons.book_season_hold`, `performance_groups.book_hold`, `seasons.commit_season_renewal_offer`, `seasons.cancel_season_booking` | Sent again: your action id names the booking, the renewal or the cancel, so it is made once |
@@ -508,30 +511,30 @@ refused) and after a 429, because the API did nothing in both cases.
 
 **When every try fails.** You get the last failure: a `SeatLayerError` with the API's `status` and
 `code`, or a `SeatLayerConnectionError` when there was no usable answer. After a
-`SeatLayerConnectionError` or a 5xx the change may still have been made. For the 49 changes the
+`SeatLayerConnectionError` or a 5xx the change may still have been made. For the 50 changes the
 error has `idempotency_key`: send the same call with `idempotency_key=error.idempotency_key` to
 finish it. For a booking send the same `booking_ref` again, and for a season or run booking the same
 action id too. For any other change, read the state first.
 
-**Exact header replay.** Forty-nine mutations use it: `charts.create`, `charts.copy`,
+**Exact header replay.** Fifty mutations use it: `charts.create`, `charts.copy`,
 `templates.instantiate_template`, `events.create`, `workspaces.create`,
 `performance_groups.create`; on `seasons`, `create_season`, `update_season`, `delete_season`,
 `create_season_plan`, `update_season_plan`, `delete_season_plan`, `publish_season`,
-`replace_season_package_prices`, `attach_season_plan_performance`,
+`replace_season_package_prices`, `replace_season_standing_areas`, `attach_season_plan_performance`,
 `delete_season_plan_performance`, `create_season_performances`, `attach_season_performances`,
 `delete_season_performance`, `mark_season_performance_past`, `create_season_checkout_test`,
 `duplicate_season_to_live`, `create_season_holder_import`,
 `create_season_holder_import_from_season`, `create_season_renewal_offers`,
-`create_season_amendment`, `refund_season_order`, `cancel_season_order`,
-`cancel_season_order_date`, `refund_season_performance`, `release_season_lapsed_offers`, `create_season_renewal_checkout`, `set_aside_season_block`,
-and `release_season_block`;
-`holders.update_holder`, `holders.create_holder_transfer`, `holders.create_holder_return`, and
-`holders.create_holder_renewal_checkout`; `orders.refund_event_order` and `orders.cancel_event_order`;
-`event_series.create_event_series`, `event_series.add_event_series_dates`, and
-`event_series.update_event_series`; `events.copy`; and `guests.add_event_guests`,
-`guests.import_event_guests`, `guests.send_event_guest_links`, `guests.remind_event_guests`, and
-`guests.give_event_guests_to_partner`. The SDK generates one `Idempotency-Key` (or uses yours) and
-reuses it for every attempt.
+`create_season_amendment`, `refund_season_order`, `cancel_season_order`, `cancel_season_order_date`,
+`refund_season_performance`, `release_season_lapsed_offers`, `create_season_renewal_checkout`,
+`set_aside_season_block`, and `release_season_block`; `holders.update_holder`,
+`holders.create_holder_transfer`, `holders.create_holder_return`, and
+`holders.create_holder_renewal_checkout`; `orders.refund_event_order` and
+`orders.cancel_event_order`; `event_series.create_event_series`,
+`event_series.add_event_series_dates`, and `event_series.update_event_series`; `events.copy`; and
+`guests.add_event_guests`, `guests.import_event_guests`, `guests.send_event_guest_links`,
+`guests.remind_event_guests`, and `guests.give_event_guests_to_partner`. The SDK generates one
+`Idempotency-Key` (or uses yours) and reuses it for every attempt.
 
 ```python
 SeatLayer(
@@ -569,7 +572,7 @@ holder, order, renewal, occurrence, reporting, export, outbox, and support opera
 | `webhooks` | `list` `create` `update` `delete` `list_deliveries` `send_test` `rotate_secret` `replay_delivery` |
 | `workspaces` | `list` `create` `retrieve` `update` |
 | `performance_groups` | `list` `create` `retrieve` `delete` `activate` `close` `retrieve_lifecycle` `create_buyer_access_session` `list_buyer_access_sessions` `revoke_buyer_access_session` `retrieve_hold` `book_hold` `retrieve_booking` `update` |
-| `seasons` | 90 operations for catalogue and Plan lifecycle, performances, package prices, sales windows, checkout tests, buyer access and booking, holder imports, holders, season orders, renewals, hosted renewals and renewal checkouts, occurrence amendments, returns and reclaims, bulk refunds, lapsed offer release and jobs, reports, CSV exports, audit, outbox, and support export |
+| `seasons` | 92 operations for catalogue and Plan lifecycle, performances, package prices, standing areas, sales windows, checkout tests, buyer access and booking, holder imports, holders, season orders, renewals, hosted renewals and renewal checkouts, occurrence amendments, returns and reclaims, bulk refunds, lapsed offer release and jobs, reports, CSV exports, audit, outbox, and support export |
 | `holders` | `list_customers` `retrieve_holder` `update_holder` `revoke_holder_sessions` `list_holder_seasons` `list_holder_tickets` `retrieve_holder_ticket` `create_holder_transfer` `list_holder_transfers` `cancel_holder_transfer` `accept_holder_transfer` `create_holder_return` `create_holder_renewal_checkout` `decline_holder_renewal_offer` |
 | `customers` | `create_customer_handoff` `revoke_customer_handoffs` |
 | `orders` | `list_orders` `retrieve_order` `list_order_tickets` `list_event_orders` `retrieve_event_order` `export_event_orders_csv` `refund_event_order` `cancel_event_order` `resend_event_order_tickets` |
@@ -642,7 +645,7 @@ Stripe, PayPal and Square, straight into your own account.
 
 ### How do I sell season tickets and renewals through an API?
 
-The season API is in this SDK: `seatlayer.seasons` has all 90 season operations. You create a season
+The season API is in this SDK: `seatlayer.seasons` has all 92 season operations. You create a season
 from its dates with `create_season`, the buyer chooses one seat in the browser `SeasonPicker` and
 the season hold takes it on every date at once, and your server books it with `book_season_hold`;
 for the next season, `create_season_renewal_offers` offers each holder the same seat.

@@ -16,6 +16,7 @@ from .types import (
     AccessLinkReveal,
     AccessLinkRevokeResult,
     ChannelPriceOverride,
+    DesignerOwnIdInput,
     DesignerSafeModeOptionsInput,
     DesignerSessionEnvelope,
     DiscountCodeTicketType,
@@ -1699,9 +1700,9 @@ class Sessions:
 
     def create_designer_session(
         self,
-        workspace_id: str,
-        chart_id: str,
-        allowed_origin: str,
+        workspace_id: str | None = None,
+        chart_id: str | None = None,
+        allowed_origin: str = "",
         authority: Literal["read-only", "edit", "publish"] | None = None,
         can_publish: bool | None = None,
         mode: Literal["normal", "safe"] | None = None,
@@ -1709,18 +1710,24 @@ class Sessions:
         features: dict[str, Any] | None = None,
         expires_in_seconds: int | None = None,
         locale: str | None = None,
+        workspace: DesignerOwnIdInput | None = None,
+        chart: DesignerOwnIdInput | None = None,
     ) -> DesignerSessionEnvelope:
         """Mint a designer token so an organiser can edit a chart inside your UI.
 
-        Requires a chart id that already exists — create or copy one first. ``locale``
-        sets the Designer's language, for example ``"de"``.
+        Name the workspace and the chart by SeatLayer's ids, or by your own with
+        ``workspace={"externalRef": ..., "name": ...}`` and ``chart=``: the first call
+        with a new id makes them. ``locale`` sets the Designer's language, for example
+        ``"de"``.
         """
-        body: dict[str, Any] = {
-            "workspaceId": workspace_id,
-            "chartId": chart_id,
-            "allowedOrigin": allowed_origin,
-        }
+        if not allowed_origin:
+            raise ValueError("allowed_origin is required")
+        body: dict[str, Any] = {"allowedOrigin": allowed_origin}
         for key, value in (
+            ("workspaceId", workspace_id),
+            ("workspace", workspace),
+            ("chartId", chart_id),
+            ("chart", chart),
             ("authority", authority),
             ("canPublish", can_publish),
             ("mode", mode),
@@ -2909,6 +2916,29 @@ class Seasons:
             "PUT",
             self._path(season_key, f"/plans/{quote(plan_key)}/prices"),
             body=body,
+            idempotency_key=idempotency_key,
+        )
+
+    def list_season_standing_areas(self, season_key: str) -> Any:
+        """List the floor plan's standing areas and which of them the Season sells."""
+        return self._http.get(self._path(season_key, "/standing-areas"))
+
+    def replace_season_standing_areas(
+        self,
+        season_key: str,
+        areas: Sequence[dict[str, Any]],
+        idempotency_key: str | None = None,
+    ) -> Any:
+        """Choose the standing areas a Season sells.
+
+        Each area is ``{"areaId": ...}`` plus an optional ``"maxPlaces"``, the most
+        places the Season may sell there. An area left out stops selling for the
+        Season; places already sold stay sold. Retried safely with one Idempotency-Key.
+        """
+        return self._http.mutation_with_header_replay(
+            "PUT",
+            self._path(season_key, "/standing-areas"),
+            body={"areas": list(areas)},
             idempotency_key=idempotency_key,
         )
 

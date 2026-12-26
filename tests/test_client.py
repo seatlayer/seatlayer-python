@@ -911,3 +911,20 @@ class TestWireContracts:
             "safeModeOptions": {"allowDeletingObjects": False},
             "features": {"images": False},
         }
+
+    def test_designer_session_by_your_own_ids(self) -> None:
+        sdk, calls = make_client([{"status": 201, "body": {"session": {"id": "dsess_1"}}}])
+        sdk.sessions.create_designer_session(
+            allowed_origin="https://app.example",
+            workspace={"externalRef": "club_42", "name": "City Rovers"},
+            chart={"externalRef": "main-ground"},
+        )
+
+        assert json.loads(calls[0].data) == {
+            "allowedOrigin": "https://app.example",
+            "workspace": {"externalRef": "club_42", "name": "City Rovers"},
+            "chart": {"externalRef": "main-ground"},
+        }
+        with pytest.raises(ValueError, match="allowed_origin"):
+            sdk.sessions.create_designer_session("ws_1", "c_1")
+        assert len(calls) == 1

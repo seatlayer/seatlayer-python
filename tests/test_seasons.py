@@ -36,7 +36,7 @@ class FakeResponse(io.BytesIO):
 CSV = "holder,email\r\nA. Fan,fan@example.com\r\n"
 
 
-def test_maps_all_90_season_operations_and_replay_classes() -> None:
+def test_maps_all_92_season_operations_and_replay_classes() -> None:
     calls: list[Any] = []
 
     def transport(request: Any, _timeout: float) -> FakeResponse:
@@ -180,8 +180,12 @@ def test_maps_all_90_season_operations_and_replay_classes() -> None:
     seasons.release_season_block(
         key, 7, {"all": True}, event_keys=["ev/1"], at="2026-12-01T10:00:00Z", reason="Unsold"
     )
+    seasons.list_season_standing_areas(key)
+    seasons.replace_season_standing_areas(
+        key, [{"areaId": "north", "maxPlaces": 250}, {"areaId": "south"}], idempotency_key="areas-1"
+    )
 
-    assert len(calls) == 90
+    assert len(calls) == 92
     actual = [(call.method, call.full_url.removeprefix("https://api.seatlayer.io")) for call in calls]
     assert actual == [
         ("GET", "/v1/seasons?workspaceId=ws+1&structureState=draft&limit=20&cursor=c%2F1"),
@@ -274,6 +278,8 @@ def test_maps_all_90_season_operations_and_replay_classes() -> None:
         ("POST", "/v1/seasons/sea%2Fa/block"),
         ("GET", "/v1/seasons/sea%2Fa/block"),
         ("POST", "/v1/seasons/sea%2Fa/block/release"),
+        ("GET", "/v1/seasons/sea%2Fa/standing-areas"),
+        ("PUT", "/v1/seasons/sea%2Fa/standing-areas"),
     ]
     assert calls[26].data is None
 
@@ -354,6 +360,8 @@ def test_maps_all_90_season_operations_and_replay_classes() -> None:
             "at": "2026-12-01T10:00:00Z",
             "reason": "Unsold",
         },
+        None,
+        {"areas": [{"areaId": "north", "maxPlaces": 250}, {"areaId": "south"}]},
     ]
 
     # CSV exports hand back the body as text; the 204 delete hands back nothing.
@@ -364,14 +372,14 @@ def test_maps_all_90_season_operations_and_replay_classes() -> None:
 
     caller_keys = {
         48: "from-season-1", 50: "perf-1", 51: "attach-1", 52: "perf-del-1", 53: "plan-upd-1",
-        80: "refund-date-1", 86: "renew-1", 87: "block-1",
+        80: "refund-date-1", 86: "renew-1", 87: "block-1", 91: "areas-1",
     }
     for index, expected_key in caller_keys.items():
         assert calls[index].get_header("Idempotency-key") == expected_key
 
     replay_indexes = {
         2, 4, 5, 10, 18, 27, 29, 38,
-        48, 50, 51, 52, 53, 54, 55, 56, 58, 60, 61, 62, 66, 67, 68, 80, 81, 86, 87, 89,
+        48, 50, 51, 52, 53, 54, 55, 56, 58, 60, 61, 62, 66, 67, 68, 80, 81, 86, 87, 89, 91,
     }
     for index, request in enumerate(calls):
         headers = {name.lower(): value for name, value in request.header_items()}

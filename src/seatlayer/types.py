@@ -324,6 +324,16 @@ class ManageSession(TypedDict):
     capabilities: list[ManageCapability]
 
 
+class _DesignerOwnIdOptional(TypedDict, total=False):
+    name: str
+
+
+class DesignerOwnIdInput(_DesignerOwnIdOptional):
+    """A workspace or chart named by your own id; it is made when there is none yet."""
+
+    externalRef: str
+
+
 class DesignerSafeModeOptionsInput(TypedDict, total=False):
     allowDeletingObjects: bool
     allowEditingAreaCapacity: bool

@@ -391,7 +391,10 @@ def test_sends_the_option_its_contract_describes(name: str) -> None:
     (request,) = calls
     assert request.get_method() == method
     assert request.full_url == f"https://api.seatlayer.io{path}"
-    assert (json.loads(request.data) if request.data else None) == body
+    sent = json.loads(request.data) if request.data else None
+    if name == "hold_best_available":
+        assert sent.pop("idempotencyKey"), "a hold carries a key made for that call"
+    assert sent == body
     if key is not None:
         assert request.get_header("Idempotency-key") == key
 

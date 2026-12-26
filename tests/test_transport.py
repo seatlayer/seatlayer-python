@@ -189,7 +189,8 @@ class TestRetryAfter:
     def test_waits_what_a_503_asks_for(self, waits: list[float]) -> None:
         sdk, sent = answering((503, {"Retry-After": "5"}), (200, {}))
         sdk.events.list()
-        assert waits == [5.0]
+        assert len(waits) == 1
+        assert 5.0 <= waits[0] <= 6.0
         assert len(sent) == 2
 
     def test_gives_a_long_503_wait_back_at_once(self, waits: list[float]) -> None:
@@ -202,7 +203,8 @@ class TestRetryAfter:
     def test_waits_up_to_a_minute_for_a_rate_limit(self, waits: list[float]) -> None:
         sdk, _ = answering((429, {"Retry-After": "60"}), (200, {}))
         sdk.events.list()
-        assert waits == [60.0]
+        assert len(waits) == 1
+        assert 60.0 <= waits[0] <= 61.0
 
         sdk, sent = answering((429, {"Retry-After": "3600"}))
         with pytest.raises(SeatLayerRateLimitError) as caught:

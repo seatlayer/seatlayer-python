@@ -19,11 +19,15 @@ import urllib.response
 from collections.abc import Callable
 from typing import Any
 
+from ._retry import NeverConnected
+
 #: An idle connection older than this is closed instead of used. Firewalls and NATs
 #: drop idle ones silently, and the request on it would then hang until its timeout.
 MAX_IDLE_SECONDS = 60.0
 #: Idle connections kept per host. Threads that need more open their own.
 MAX_IDLE_CONNECTIONS = 10
+#: Opening a connection takes well under a second; one that takes this long will not open.
+CONNECT_TIMEOUT = 10.0
 
 _Key = tuple[Any, ...]
 
@@ -96,7 +100,9 @@ class _PooledConnection:
         self._connection_class = connection_class
         self._host = host
         self._options = options
-        self._key: _Key = (connection_class, host, options.get("timeout"))
+        # The time limit of the whole exchange, not of each wait for the next bytes.
+        self._deadline = time.monotonic() + float(options.pop("timeout"))
+        self._key: _Key = (connection_class, host)
         self._tunnel: tuple[str, dict[str, str]] | None = None
         self._debug_level = 0
 
@@ -124,21 +130,55 @@ class _PooledConnection:
             except (http.client.HTTPException, OSError):
                 # The server had closed it while it was idle. Ask again on a new one.
                 pass
-        connection = self._connection_class(self._host, **self._options)
+        connection = self._connection_class(
+            self._host, timeout=min(self._time_left(), CONNECT_TIMEOUT), **self._options
+        )
         connection.set_debuglevel(self._debug_level)
         if self._tunnel is not None:
             connection.set_tunnel(self._tunnel[0], headers=self._tunnel[1])
+        try:
+            connection.connect()
+        except OSError as cause:
+            connection.close()
+            raise NeverConnected(str(cause)) from cause
         return self._exchange(connection)
+
+    def _time_left(self) -> float:
+        left = self._deadline - time.monotonic()
+        if left <= 0:
+            raise TimeoutError("timed out")
+        return left
+
+    def _read(self, connection: http.client.HTTPConnection,
+              response: http.client.HTTPResponse) -> bytes:
+        """The whole answer, within the time limit even when it arrives drop by drop."""
+        chunks = []
+        while True:
+            left = self._time_left()
+            if connection.sock is not None:
+                connection.sock.settimeout(left)
+            chunk = response.read1(65536)
+            if not chunk:
+                break
+            chunks.append(chunk)
+        content = b"".join(chunks)
+        if response.length:
+            raise http.client.IncompleteRead(content, response.length)
+        # Nothing is left to read. This tells the connection that it is free again.
+        response.read()
+        return content
 
     def _exchange(self, connection: http.client.HTTPConnection) -> Any:
         method, url, body, headers, options = self._send
         try:
+            if connection.sock is not None:
+                connection.sock.settimeout(self._time_left())
             connection.request(method, url, body, headers, **options)
             response = connection.getresponse()
             keep = not response.will_close
             try:
                 # Read to the end here: a connection is free for the next request only then.
-                content = response.read()
+                content = self._read(connection, response)
                 if response.headers.get("Content-Encoding") == "gzip":
                     content = gzip.decompress(content)
             except http.client.IncompleteRead:

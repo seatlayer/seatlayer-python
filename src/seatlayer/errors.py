@@ -28,6 +28,9 @@ class SeatLayerError(Exception):
         self.body = body
         #: Correlation id from ``X-Request-ID``. Quote it in support requests.
         self.request_id = request_id
+        #: The ``Idempotency-Key`` the call was sent with, when the API replays it. Send the
+        #: same call with this key to finish it later: it never happens twice.
+        self.idempotency_key: str | None = None
 
 
 class SeatLayerAuthError(SeatLayerError):
@@ -82,10 +85,31 @@ class SeatLayerRateLimitError(SeatLayerError):
 
 
 class SeatLayerConnectionError(Exception):
-    """The request never got an answer: DNS, TLS, socket, or timeout."""
+    """The request never got an answer: DNS, TLS, socket, or timeout.
+
+    ``idempotency_key`` is the key the call was sent with, when the API replays it. The
+    change may have been made. Send the same call with this key to find out: it never
+    happens twice.
+    """
+
+    def __init__(self, message: str, idempotency_key: str | None = None) -> None:
+        super().__init__(message)
+        self.idempotency_key = idempotency_key
 
 
 def error_from_response(
+    status: int,
+    body: dict[str, Any],
+    request_id: str | None,
+    retry_after_seconds: float,
+    idempotency_key: str | None = None,
+) -> SeatLayerError:
+    error = _typed_error(status, body, request_id, retry_after_seconds)
+    error.idempotency_key = idempotency_key
+    return error
+
+
+def _typed_error(
     status: int,
     body: dict[str, Any],
     request_id: str | None,

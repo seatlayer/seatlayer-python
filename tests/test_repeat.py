@@ -6,6 +6,7 @@ import io
 import json
 import socket
 import urllib.error
+from collections.abc import Callable
 from typing import Any
 
 import pytest
@@ -214,6 +215,29 @@ def test_a_booking_that_a_lost_try_made_still_names_its_objects() -> None:
     assert len(sent) == 2
     # Without a lost try the answer is passed on as it is.
     assert sdk.inventory.book("ev_1", labels=["A-1"], booking_ref="order-1")["booked"] == []
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        lambda sdk: sdk.seasons.book_season_hold("sea_1", "sop_1", "book-1", "order-1"),
+        lambda sdk: sdk.seasons.cancel_season_booking(
+            "sea_1", "book-1", "cancel-1", "order-1", "pa_1", "release"
+        ),
+        lambda sdk: sdk.seasons.commit_season_renewal_offer(
+            "sea_1", "sro_1", "commit-1", "order-1", "order-1", "pa_1"
+        ),
+        lambda sdk: sdk.performance_groups.book_hold("pg_1", "pgh_1", "book-1", "order-1"),
+    ],
+    ids=["season booking", "season cancel", "renewal", "run booking"],
+)
+def test_a_season_or_run_booking_goes_out_again_under_its_action_id(
+    call: Callable[[SeatLayer], Any],
+) -> None:
+    sdk, sent = sdk_with(LOST, (503, {"error": "temporarily_unavailable"}), (200, {}))
+    call(sdk)
+    assert len(sent) == 3
+    assert sent[0].body == sent[1].body == sent[2].body
 
 
 def test_an_answer_that_arrives_drop_by_drop_ends_at_the_time_limit(

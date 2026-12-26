@@ -2060,11 +2060,16 @@ class PerformanceGroups:
         book_action_id: str,
         booking_ref: str,
     ) -> Any:
-        """Book a committed hold using stable IDs; poll ``retrieve_booking`` if pending."""
-        return self._http.post(
+        """Book a committed hold using stable IDs; poll ``retrieve_booking`` if pending.
+
+        ``book_action_id`` names the booking, so the SDK sends it again after a lost
+        answer: it is made once.
+        """
+        result, _ = self._http.post_safe_to_repeat(
             self._path(performance_group_key, f"/holds/{quote(operation_id)}/book"),
             body={"bookActionId": book_action_id, "bookingRef": booking_ref},
         )
+        return result
 
     def retrieve_booking(self, performance_group_key: str, action_id: str) -> Any:
         return self._http.get(
@@ -2428,10 +2433,16 @@ class Seasons:
         book_action_id: str,
         booking_ref: str,
     ) -> Any:
-        return self._http.post(
+        """Book a held season seat after your payment.
+
+        ``book_action_id`` names the booking, so the SDK sends it again after a lost
+        answer: it is made once.
+        """
+        result, _ = self._http.post_safe_to_repeat(
             self._path(season_key, f"/holds/{quote(operation_id)}/book"),
             body={"bookActionId": book_action_id, "bookingRef": booking_ref},
         )
+        return result
 
     def retrieve_season_booking(self, season_key: str, action_id: str) -> Any:
         return self._http.get(self._path(season_key, f"/bookings/{quote(action_id)}"))
@@ -2445,7 +2456,12 @@ class Seasons:
         plan_activation_id: str,
         right_disposition: Literal["preserve", "release"],
     ) -> Any:
-        return self._http.post(
+        """Cancel a season booking.
+
+        ``cancel_action_id`` names the cancel, so the SDK sends it again after a lost
+        answer.
+        """
+        result, _ = self._http.post_safe_to_repeat(
             self._path(season_key, f"/bookings/{quote(action_id)}/cancel"),
             body={
                 "cancelActionId": cancel_action_id,
@@ -2454,6 +2470,7 @@ class Seasons:
                 "rightDisposition": right_disposition,
             },
         )
+        return result
 
     def validate_season_buyer_rehearsal(
         self,
@@ -2560,7 +2577,12 @@ class Seasons:
         booking_ref: str,
         plan_activation_id: str,
     ) -> Any:
-        return self._http.post(
+        """Renew after your own payment.
+
+        ``commit_action_id`` names the renewal, so the SDK sends it again after a lost
+        answer: it is made once.
+        """
+        result, _ = self._http.post_safe_to_repeat(
             self._path(season_key, f"/renewal-offers/{quote(offer_id)}/commit"),
             body={
                 "commitActionId": commit_action_id,
@@ -2569,6 +2591,7 @@ class Seasons:
                 "planActivationId": plan_activation_id,
             },
         )
+        return result
 
     def decline_season_renewal_offer(
         self, season_key: str, offer_id: str, reason: str | None = None

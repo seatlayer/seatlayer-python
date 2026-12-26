@@ -499,6 +499,7 @@ you set yourself is never passed.
 | The 49 changes with exact header replay (below), refunds among them | Sent again with the same `Idempotency-Key`. While the first try is still running, the SDK waits for its answer |
 | `inventory.hold`, `inventory.hold_best_available` | Sent again with a key made for that call, so you get the hold the first try made. A hold with `replace_hold_id` is sent once |
 | `inventory.book`, `inventory.box_office_book` | Sent again: one `booking_ref` books each seat once |
+| `seasons.book_season_hold`, `performance_groups.book_hold`, `seasons.commit_season_renewal_offer`, `seasons.cancel_season_booking` | Sent again: your action id names the booking, the renewal or the cancel, so it is made once |
 | `inventory.release` | Sent again |
 | Every other change, and `request` with a change | Sent once |
 
@@ -509,8 +510,8 @@ refused) and after a 429, because the API did nothing in both cases.
 `code`, or a `SeatLayerConnectionError` when there was no usable answer. After a
 `SeatLayerConnectionError` or a 5xx the change may still have been made. For the 49 changes the
 error has `idempotency_key`: send the same call with `idempotency_key=error.idempotency_key` to
-finish it. For a booking send the same `booking_ref` again. For any other change, read the state
-first.
+finish it. For a booking send the same `booking_ref` again, and for a season or run booking the same
+action id too. For any other change, read the state first.
 
 **Exact header replay.** Forty-nine mutations use it: `charts.create`, `charts.copy`,
 `templates.instantiate_template`, `events.create`, `workspaces.create`,

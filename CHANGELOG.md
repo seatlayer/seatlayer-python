@@ -9,6 +9,9 @@
 - `inventory.hold`, `inventory.hold_best_available`, `inventory.book`, `inventory.box_office_book`
   and `inventory.release` are sent again after a lost answer or a 5xx. A hold carries a key of its
   own and a booking its `booking_ref`, so nothing is held or booked twice.
+- So are `seasons.book_season_hold`, `performance_groups.book_hold`,
+  `seasons.commit_season_renewal_offer` and `seasons.cancel_season_booking`: your action id names
+  each of them, so it is made once.
 - Every other change is sent again when it never reached the API, and after a 429.
 - A refund, or another change with an `Idempotency-Key`, whose first try is still running now waits
   for that answer instead of failing with `idempotency_in_progress`. An answer that says

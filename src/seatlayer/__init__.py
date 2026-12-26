@@ -63,7 +63,7 @@ from .types import (
 )
 from .webhooks import WebhookVerificationError, verify_timed_webhook, verify_webhook
 
-__version__ = "0.12.0"
+__version__ = "0.13.0"
 
 __all__ = [
     "AccessLink",

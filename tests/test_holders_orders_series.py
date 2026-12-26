@@ -663,7 +663,7 @@ def test_holder_renewal_checkout_retries_with_one_key_generated_or_given() -> No
 )
 def test_unsupported_and_domain_exact_mutations_are_single_attempt(call: Call) -> None:
     calls: list[Any] = []
-    sdk = SeatLayer("sk_test_abc", transport=_flaky(429, calls))
+    sdk = SeatLayer("sk_test_abc", transport=_flaky(503, calls))
     with pytest.raises(SeatLayerError):
         call(sdk)
     assert len(calls) == 1

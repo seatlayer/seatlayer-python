@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import http.client
 import json
-import random
 import re
 import time
 import urllib.error
@@ -20,22 +19,26 @@ from collections.abc import Callable
 from typing import Any
 
 from ._connections import ConnectionPool, Request, build_opener
-from .errors import SeatLayerConnectionError, error_from_response
+from ._retry import (
+    FIRST_READ_TIMEOUT,
+    SHORTEST_TRY,
+    Repeat,
+    answer_wait,
+    failure_wait,
+    is_retryable_status,
+    never_sent,
+)
+from .errors import SeatLayerConnectionError, SeatLayerError, error_from_response
 
 DEFAULT_BASE_URL = "https://api.seatlayer.io"
-DEFAULT_MAX_RETRIES = 3
+DEFAULT_MAX_RETRIES = 5
 DEFAULT_TIMEOUT = 30.0
+DEFAULT_TOTAL_TIMEOUT = 60.0
 
 #: The API's own charset for Idempotency-Key.
 IDEMPOTENCY_KEY_PATTERN = re.compile(r"[A-Za-z0-9._:-]{1,128}")
 
 USER_AGENT = "seatlayer-python"
-
-#: The longest ``Retry-After`` the client sleeps through on its own, in seconds. A
-#: rate-limit window rolls over within a minute. A longer wait goes back to the caller as
-#: the error, which carries the number, instead of blocking a request handler for it.
-MAX_RATE_LIMIT_WAIT = 60.0
-MAX_UNAVAILABLE_WAIT = 10.0
 
 
 def assert_valid_idempotency_key(key: str) -> None:
@@ -46,35 +49,6 @@ def assert_valid_idempotency_key(key: str) -> None:
         )
 
 
-def _is_retryable_status(status: int) -> bool:
-    """Retry only what is safe to retry.
-
-    429 and 5xx are transient by definition. A 4xx is the API saying the request
-    itself is wrong; retrying burns rate-limit budget and delays the real error.
-    """
-    return status == 429 or status == 408 or 500 <= status < 600
-
-
-def _jitter_seconds(attempt: int) -> float:
-    """Exponential with full jitter.
-
-    A fleet of workers that failed at the same moment must not retry in lockstep.
-    """
-    return float(random.random() * min(8.0, 0.25 * (2**attempt)))
-
-
-def _retry_delay(status: int, attempt: int, retry_after: float | None) -> float | None:
-    """How long to wait before the next attempt.
-
-    ``None`` when the server asked for more than the client waits: an earlier attempt
-    could not succeed.
-    """
-    if retry_after is None:
-        return 1.0 if status == 429 else _jitter_seconds(attempt)
-    longest = MAX_RATE_LIMIT_WAIT if status == 429 else MAX_UNAVAILABLE_WAIT
-    return retry_after if retry_after <= longest else None
-
-
 class HttpClient:
     def __init__(
         self,
@@ -83,6 +57,7 @@ class HttpClient:
         max_retries: int = DEFAULT_MAX_RETRIES,
         timeout: float = DEFAULT_TIMEOUT,
         transport: Callable[..., Any] | None = None,
+        total_timeout: float | None = None,
     ) -> None:
         if not secret_key:
             raise ValueError("A SeatLayer secret key is required.")
@@ -104,6 +79,11 @@ class HttpClient:
         self.base_url = base_url.rstrip("/")
         self._max_retries = max_retries
         self._timeout = timeout
+        self._total_timeout = (
+            max(DEFAULT_TOTAL_TIMEOUT, timeout) if total_timeout is None else total_timeout
+        )
+        # A rate-limit wait adds to the default total limit, never to one the caller chose.
+        self._waits_out_rate_limits = total_timeout is None
         self._connections = ConnectionPool()
         self._opener = build_opener(self._connections)
         self._transport = transport or self._open
@@ -134,10 +114,10 @@ class HttpClient:
     ) -> Any:
         """Send a raw request.
 
-        Reads retain transient retries. Raw mutations are always single-attempt
-        because the SDK cannot prove that an unknown operation supports replay.
+        A read is sent again when it fails. A change is sent once, because the SDK
+        cannot know that an unknown operation is safe to repeat.
         """
-        return self._request(
+        result, _ = self._request(
             method,
             path,
             query=query,
@@ -145,8 +125,9 @@ class HttpClient:
             raw_body=raw_body,
             content_type=content_type,
             idempotency_key=idempotency_key,
-            header_replay=False,
+            repeat="read" if method.upper() in ("GET", "HEAD") else "once",
         )
+        return result
 
     def post_with_header_replay(
         self,
@@ -156,15 +137,8 @@ class HttpClient:
         idempotency_key: str | None = None,
     ) -> Any:
         """Internal typed-operation path for mutations backed by exact replay."""
-        return self._request(
-            "POST",
-            path,
-            query=query,
-            body=body,
-            raw_body=None,
-            content_type=None,
-            idempotency_key=idempotency_key,
-            header_replay=True,
+        return self.mutation_with_header_replay(
+            "POST", path, query=query, body=body, idempotency_key=idempotency_key
         )
 
     def mutation_with_header_replay(
@@ -176,15 +150,26 @@ class HttpClient:
         idempotency_key: str | None = None,
     ) -> Any:
         """Internal typed-operation path for non-POST exact replay mutations."""
-        return self._request(
+        result, _ = self._request(
             method,
             path,
             query=query,
             body=body,
-            raw_body=None,
-            content_type=None,
             idempotency_key=idempotency_key,
-            header_replay=True,
+            repeat="replay",
+        )
+        return result
+
+    def post_safe_to_repeat(
+        self, path: str, body: Any = None, idempotency_key: str | None = None
+    ) -> tuple[Any, bool]:
+        """Internal typed-operation path for a mutation whose body names what it does.
+
+        The API does it once however often it arrives. The second value says that it was
+        sent more than once: the answer may then be about the earlier try.
+        """
+        return self._request(
+            "POST", path, body=body, idempotency_key=idempotency_key, repeat="safe"
         )
 
     def get_text(
@@ -197,31 +182,23 @@ class HttpClient:
 
         Errors still arrive as JSON and map to the usual error classes.
         """
-        text: str = self._request(
-            "GET",
-            path,
-            query=query,
-            body=None,
-            raw_body=None,
-            content_type=None,
-            idempotency_key=None,
-            header_replay=False,
-            text_accept=accept,
-        )
-        return text
+        text, _ = self._request("GET", path, query=query, repeat="read", text_accept=accept)
+        return str(text)
 
     def _request(
         self,
         method: str,
         path: str,
-        query: dict[str, Any] | None,
-        body: Any,
-        raw_body: bytes | bytearray | memoryview | None,
-        content_type: str | None,
-        idempotency_key: str | None,
-        header_replay: bool,
+        *,
+        repeat: Repeat,
+        query: dict[str, Any] | None = None,
+        body: Any = None,
+        raw_body: bytes | bytearray | memoryview | None = None,
+        content_type: str | None = None,
+        idempotency_key: str | None = None,
         text_accept: str | None = None,
-    ) -> Any:
+    ) -> tuple[Any, bool]:
+        """The answer, and whether the request was sent more than once."""
         method = method.upper()
         url = self.base_url + path
         if query:
@@ -245,72 +222,106 @@ class HttpClient:
             payload = json.dumps(body).encode("utf-8")
             headers["Content-Type"] = "application/json"
 
-        is_read = method in ("GET", "HEAD")
-        if header_replay or (not is_read and idempotency_key is not None):
+        key = None
+        if repeat == "replay" or (repeat != "read" and idempotency_key is not None):
             key = idempotency_key or str(uuid.uuid4())
             assert_valid_idempotency_key(key)
-            # Generated once before the loop, so every safe retry reuses one key.
+            # Generated once before the loop, so every try carries one key.
             headers["Idempotency-Key"] = key
+        replay_key = key if repeat == "replay" else None
 
-        # Reads are safe by HTTP semantics. Mutations are single-attempt unless a
-        # typed resource opted into the server's exact header-replay contract.
-        total_attempts = self._max_retries if is_read or header_replay else 1
-        last_error: Exception | None = None
-        for attempt in range(total_attempts):
+        total_tries = max(1, self._max_retries)
+        deadline = time.monotonic() + self._total_timeout
+        sent = 0
+        # Tries that got no usable answer. An answer that the first try is still running
+        # is not one.
+        failures = 0
+        still_running = 0
+        crashed: SeatLayerError | None = None
+        while True:
+            sent += 1
+            last_try = failures >= total_tries - 1
+            timeout = min(self._timeout, max(0.001, deadline - time.monotonic()))
+            # A long download is not cut short: it is being answered.
+            if repeat == "read" and sent == 1 and not last_try and text_accept is None:
+                timeout = min(timeout, FIRST_READ_TIMEOUT)
             request = Request(url, data=payload, headers=headers, method=method)
-            request.reuse_connection = is_read or header_replay
+            request.reuse_connection = repeat != "once"
+            rate_limited = False
+            failure: SeatLayerError | SeatLayerConnectionError
             try:
-                with self._transport(request, self._timeout) as response:
+                with self._transport(request, timeout) as response:
                     raw = response.read()
                     if text_accept is not None:
-                        return raw.decode("utf-8")
+                        return raw.decode("utf-8"), sent > 1
                     if response.status == 204 or not raw:
-                        return None
+                        return None, sent > 1
                     try:
-                        return json.loads(raw)
+                        return json.loads(raw), sent > 1
                     except ValueError as cause:
                         raise SeatLayerConnectionError(
                             f"{method} {path} answered {response.status} "
-                            "with a body that is not JSON."
+                            "with a body that is not JSON.",
+                            idempotency_key=replay_key,
                         ) from cause
             except urllib.error.HTTPError as http_error:
-                # A cut or non-JSON error body still has its status, so it maps to the
-                # typed error below.
-                try:
-                    raw = http_error.read()
-                    error_body = json.loads(raw) if raw else {}
-                except (http.client.HTTPException, OSError, ValueError):
-                    error_body = {}
-                if not isinstance(error_body, dict):
-                    error_body = {}
-
-                request_id = http_error.headers.get("X-Request-ID")
+                error_body = _error_body(http_error)
                 retry_after = _parse_retry_after(http_error.headers, error_body)
                 # typeshed types HTTPError.status as Optional; a None here would
                 # silently take the non-retryable branch, so pin it to a real code.
                 status = http_error.status if http_error.status is not None else 500
-
-                if _is_retryable_status(status) and attempt < total_attempts - 1:
-                    delay = _retry_delay(status, attempt, retry_after)
-                    if delay is not None:
-                        time.sleep(delay)
-                        continue
-
-                raise error_from_response(
-                    status, error_body, request_id, 1.0 if retry_after is None else retry_after
-                ) from None
+                failure = error = error_from_response(
+                    status,
+                    error_body,
+                    http_error.headers.get("X-Request-ID"),
+                    1.0 if retry_after is None else retry_after,
+                    idempotency_key=replay_key,
+                )
+                origin = None
+                if (
+                    repeat == "replay"
+                    and status == 409
+                    and error.code == "idempotency_in_progress"
+                ):
+                    # An earlier try is still running, and its answer will be this call's
+                    # answer. After a 500 nothing is running any more: the 500 is the news.
+                    if crashed is not None:
+                        raise crashed from None
+                    still_running += 1
+                    wait = answer_wait(status, min(still_running, 4), retry_after)
+                else:
+                    failures += 1
+                    if status == 500:
+                        crashed = error
+                    rate_limited = status == 429
+                    again = (
+                        not last_try
+                        and is_retryable_status(status)
+                        # A refused call did nothing. After any other failure a call that
+                        # could happen twice is not repeated.
+                        and (repeat != "once" or rate_limited)
+                        # The API knows when even the same key must not be sent again.
+                        and not (repeat == "replay" and error_body.get("retryable") is False)
+                    )
+                    wait = answer_wait(status, failures, retry_after) if again else None
             except (http.client.HTTPException, OSError) as cause:
                 # HTTPException is not an OSError: it is what an answer cut half-way
                 # through raises.
-                last_error = SeatLayerConnectionError(
-                    f"Request to {method} {path} failed: {cause}"
+                failure = SeatLayerConnectionError(
+                    f"Request to {method} {path} failed: {cause}", idempotency_key=replay_key
                 )
-                if attempt < total_attempts - 1:
-                    time.sleep(_jitter_seconds(attempt))
-                    continue
-                raise last_error from cause
+                origin = cause
+                failures += 1
+                again = not last_try and (repeat != "once" or never_sent(cause))
+                wait = failure_wait(failures) if again else None
 
-        raise last_error or SeatLayerConnectionError("Request failed with no attempts made.")
+            if wait is None:
+                raise failure from origin
+            if rate_limited and self._waits_out_rate_limits:
+                deadline += wait
+            elif deadline - time.monotonic() - wait < SHORTEST_TRY:
+                raise failure from origin
+            time.sleep(wait)
 
     def get(self, path: str, **kwargs: Any) -> Any:
         return self.request("GET", path, **kwargs)
@@ -336,6 +347,16 @@ class HttpClient:
 
     def delete(self, path: str, **kwargs: Any) -> Any:
         return self.request("DELETE", path, **kwargs)
+
+
+def _error_body(answer: urllib.error.HTTPError) -> dict[str, Any]:
+    """The JSON of an error answer. A cut or non-JSON body still has its status."""
+    try:
+        raw = answer.read()
+        body = json.loads(raw) if raw else {}
+    except (http.client.HTTPException, OSError, ValueError):
+        return {}
+    return body if isinstance(body, dict) else {}
 
 
 def _parse_retry_after(headers: Any, body: dict[str, Any]) -> float | None:

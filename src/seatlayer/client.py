@@ -37,13 +37,23 @@ class SeatLayer:
         max_retries: int = DEFAULT_MAX_RETRIES,
         timeout: float = DEFAULT_TIMEOUT,
         transport: Callable[..., Any] | None = None,
+        total_timeout: float | None = None,
     ) -> None:
+        """Create a client.
+
+        ``max_retries`` is the most times one call is sent, the first included; ``1`` turns
+        repeats off. ``timeout`` is the limit of one try in seconds; the first try of a read
+        gets at most 5. ``total_timeout`` is the limit of the whole call, with every try and
+        wait: 60 seconds, or ``timeout`` when that is longer. Only the wait a 429 asks for
+        may go past that default; a limit you set is never passed.
+        """
         self._http = HttpClient(
             secret_key=secret_key,
             base_url=base_url,
             max_retries=max_retries,
             timeout=timeout,
             transport=transport,
+            total_timeout=total_timeout,
         )
         #: ``"test"`` or ``"live"``, derived from the key prefix.
         self.mode = self._http.mode

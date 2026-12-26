@@ -128,7 +128,7 @@ activation = seatlayer.seasons.activate_season(draft["key"], draft["revision"])
 A `202` answer means the work was accepted and is still running: keep the returned
 operation id (`lifecycleOperation.operationId`) and poll
 `retrieve_season_lifecycle` until it finishes. Bookings, cancellations and renewal
-commits are sent once and never retried by the SDK, so give each one your own
+commits are sent once by the SDK, so give each one your own
 stable id; sending the same id again is safe. A buyer session is sent once too, and repeating it is not safe: if its answer is lost, revoke what was created and
 create one new session.
 
@@ -483,8 +483,36 @@ requests.
 
 ## Reliability
 
-**Retries and idempotency.** Reads retry 408, 429 and 5xx responses with backoff. Forty-nine
-mutations opt into exact header replay: `charts.create`, `charts.copy`,
+**When the API is slow or away.** The SDK sends a call again after a dropped connection, a time-out,
+and a 408, 429 or 5xx answer. By default it sends it up to five times and waits about 0.5, 1, 2 and
+4 seconds in between, or as long as `Retry-After` says (up to 60 seconds after a 429, up to 10 after
+other answers). The first try of a read gets 5 seconds, because a server that is just starting can
+keep one request waiting while it answers the next one at once. Every other try gets `timeout`, and
+the whole call `total_timeout`. Only the wait a 429 asks for may go past the default total; a total
+you set yourself is never passed.
+
+**What is safe to send again.**
+
+| Call | After a lost answer or a 5xx |
+| --- | --- |
+| Reads | Sent again |
+| The 49 changes with exact header replay (below), refunds among them | Sent again with the same `Idempotency-Key`. While the first try is still running, the SDK waits for its answer |
+| `inventory.hold`, `inventory.hold_best_available` | Sent again with a key made for that call, so you get the hold the first try made. A hold with `replace_hold_id` is sent once |
+| `inventory.book`, `inventory.box_office_book` | Sent again: one `booking_ref` books each seat once |
+| `inventory.release` | Sent again |
+| Every other change, and `request` with a change | Sent once |
+
+A change that is sent once still goes out again when it never reached the API (the connection was
+refused) and after a 429, because the API did nothing in both cases.
+
+**When every try fails.** You get the last failure: a `SeatLayerError` with the API's `status` and
+`code`, or a `SeatLayerConnectionError` when there was no usable answer. After a
+`SeatLayerConnectionError` or a 5xx the change may still have been made. For the 49 changes the
+error has `idempotency_key`: send the same call with `idempotency_key=error.idempotency_key` to
+finish it. For a booking send the same `booking_ref` again. For any other change, read the state
+first.
+
+**Exact header replay.** Forty-nine mutations use it: `charts.create`, `charts.copy`,
 `templates.instantiate_template`, `events.create`, `workspaces.create`,
 `performance_groups.create`; on `seasons`, `create_season`, `update_season`, `delete_season`,
 `create_season_plan`, `update_season_plan`, `delete_season_plan`, `publish_season`,
@@ -502,26 +530,21 @@ and `release_season_block`;
 `event_series.update_event_series`; `events.copy`; and `guests.add_event_guests`,
 `guests.import_event_guests`, `guests.send_event_guest_links`, `guests.remind_event_guests`, and
 `guests.give_event_guests_to_partner`. The SDK generates one `Idempotency-Key` (or uses yours) and
-reuses it for every attempt. All remaining SDK mutations are sent once; some have a server-side domain idempotency
-contract, but the SDK does not retry them automatically.
-
-**Booking safety.** Sending the same direct or box-office booking again with the same
-`booking_ref` never sells a seat twice, but the SDK still sends each booking once. Holds,
-best-available operations, show-once secret creation and raw mutations are also single-attempt;
-reconcile an unknown outcome before trying again.
+reuses it for every attempt.
 
 ```python
 SeatLayer(
     os.environ["SEATLAYER_SECRET_KEY"],
-    max_retries=3,   # attempts for reads and the 49 exact-header-replay mutations
-    timeout=30.0,    # seconds, per attempt
+    max_retries=5,       # the most times one call is sent; 1 turns repeats off
+    timeout=30.0,        # seconds, one try
+    total_timeout=60.0,  # seconds, the whole call with every try and wait
 )
 ```
 
 ## Escape hatch
 
-For surface this SDK does not wrap yet. Raw reads retain retries; raw mutations are single-attempt
-because the SDK cannot prove that an unknown operation supports exact replay:
+For surface this SDK does not wrap yet. Raw reads are sent again like any read. Raw changes are sent
+once, because the SDK cannot know that an unknown operation is safe to repeat:
 
 ```python
 seatlayer.request("POST", "/v1/events/ev_1/some-new-route", body={...})

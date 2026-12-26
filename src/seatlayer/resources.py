@@ -6,6 +6,7 @@ call is named the same thing in every SeatLayer server SDK.
 
 from __future__ import annotations
 
+import uuid
 from collections.abc import Iterable, Iterator, Sequence
 from typing import Any, Literal, cast
 
@@ -666,8 +667,7 @@ class Events:
     ) -> Any:
         """Assign one of the organization's connected gateways to an event.
 
-        Connecting a gateway stays a dashboard flow. Sent once, never retried
-        automatically.
+        Connecting a gateway stays a dashboard flow. Sent once.
         """
         body = _fields((), (("connectionId", connection_id), ("provider", provider)))
         return self._http.put(
@@ -787,7 +787,7 @@ class Events:
         min_tickets: int | None | _Unset = _UNSET,
         once_per_customer: bool | None = None,
     ) -> Any:
-        """Change or pause a discount code. Sent once, never retried automatically."""
+        """Change or pause a discount code. Sent once."""
         body = _fields(
             (
                 ("code", code),
@@ -979,6 +979,11 @@ class Inventory:
         reason: str | None = None,
         idempotency_key: str | None = None,
     ) -> Any:
+        """Hold objects by label for a short time.
+
+        Safe when an answer gets lost: the SDK sends the same hold again and gets the one
+        it already made. A call with ``replace_hold_id`` is sent once.
+        """
         body: dict[str, Any] = {}
         for key, value in (
             ("labels", labels),
@@ -991,9 +996,35 @@ class Inventory:
         ):
             if value is not None:
                 body[key] = value
-        return self._http.post(
-            self._path(event_key, "/hold"), body=body, idempotency_key=idempotency_key
+        path = self._path(event_key, "/hold")
+        if replace_hold_id:
+            return self._http.post(path, body=body, idempotency_key=idempotency_key)
+        return self._send_hold(path, body, idempotency_key)
+
+    def _send_hold(self, path: str, body: dict[str, Any], idempotency_key: str | None) -> Any:
+        """Send a hold with a key of its own in the body, made for this call.
+
+        The API answers a second try with the hold the first one made. The caller's
+        ``idempotency_key`` stays the header it always was, which the API reads for
+        standing places only.
+        """
+        body["idempotencyKey"] = str(uuid.uuid4())
+        result, _ = self._http.post_safe_to_repeat(
+            path, body=body, idempotency_key=idempotency_key
         )
+        return result
+
+    def _send_booking(self, path: str, body: dict[str, Any], idempotency_key: str | None) -> Any:
+        """Send a booking, which is made once per ``booking_ref`` however often it arrives.
+
+        When a try before this answer already made it, ``booked`` still names its objects.
+        """
+        result, repeated = self._http.post_safe_to_repeat(
+            path, body=body, idempotency_key=idempotency_key
+        )
+        if repeated and isinstance(result, dict) and result.get("alreadyBooked"):
+            return {**result, "booked": [*result["booked"], *result["alreadyBooked"]]}
+        return result
 
     def hold_best_available(
         self,
@@ -1016,7 +1047,8 @@ class Inventory:
         order get the same answer for the same inventory. ``qty`` above the server
         cap is clamped, not rejected. ``near_labels`` picks seats close to these ones,
         and ``prefer_aisle`` starts from the aisle. ``accessibility`` picks only seats with
-        at least one of these needs, such as ``["wheelchair"]``.
+        at least one of these needs, such as ``["wheelchair"]``. Safe when an answer gets
+        lost, like :meth:`hold`.
         """
         body: dict[str, Any] = {"qty": qty}
         for key, value in (
@@ -1032,11 +1064,7 @@ class Inventory:
         ):
             if value is not None:
                 body[key] = value
-        return self._http.post(
-            self._path(event_key, "/best-available"),
-            body=body,
-            idempotency_key=idempotency_key,
-        )
+        return self._send_hold(self._path(event_key, "/best-available"), body, idempotency_key)
 
     def book_best_available(
         self,
@@ -1119,9 +1147,15 @@ class Inventory:
         )
 
     def release(self, event_key: str, labels: list[str], hold_id: str) -> Any:
-        return self._http.post(
+        """Free a hold early.
+
+        Sent again when an answer gets lost: ``released`` is then empty if the first try
+        had already freed the labels.
+        """
+        result, _ = self._http.post_safe_to_repeat(
             self._path(event_key, "/release"), body={"labels": labels, "holdId": hold_id}
         )
+        return result
 
     def book(
         self,
@@ -1138,7 +1172,8 @@ class Inventory:
         """Book held seats, or seats by label.
 
         ``block_ref`` books seats you set aside with :meth:`block_best_available`: send
-        it with ``labels`` and without ``hold_id``.
+        it with ``labels`` and without ``hold_id``. A booking whose answer gets lost is
+        sent again: one ``booking_ref`` books each seat once.
         """
         if booking_ref is None or not booking_ref.strip():
             raise ValueError("booking_ref is required and must be a non-empty stable reference")
@@ -1155,9 +1190,7 @@ class Inventory:
         ):
             if value is not None:
                 body[key] = value
-        return self._http.post(
-            self._path(event_key, "/book"), body=body, idempotency_key=idempotency_key
-        )
+        return self._send_booking(self._path(event_key, "/book"), body, idempotency_key)
 
     def box_office_book(
         self,
@@ -1169,10 +1202,10 @@ class Inventory:
         booking_ref = booking_ref.strip()
         if not booking_ref:
             raise ValueError("booking_ref is required and must be a non-empty stable reference")
-        return self._http.post(
+        return self._send_booking(
             self._path(event_key, "/box-book"),
-            body={"labels": labels, "bookingRef": booking_ref},
-            idempotency_key=idempotency_key,
+            {"labels": labels, "bookingRef": booking_ref},
+            idempotency_key,
         )
 
     def unbook(self, event_key: str, labels: list[str], booking_ref: str) -> Any:
@@ -3058,7 +3091,7 @@ class Seasons:
     def resend_season_order_tickets(
         self, season_key: str, order_id: str, email: str | None = None
     ) -> Any:
-        """Email a season order's tickets again. Sent once, never retried automatically."""
+        """Email a season order's tickets again. Sent once."""
         body = _fields((("email", email),))
         return self._http.post(
             self._path(season_key, f"/orders/{quote(order_id)}/resend"), body=body or None
@@ -3123,7 +3156,7 @@ class Seasons:
         )
 
     def resend_season_renewal_offer(self, season_key: str, offer_id: str) -> Any:
-        """Send one holder a new renewal invitation. Sent once, never retried automatically."""
+        """Send one holder a new renewal invitation. Sent once."""
         return self._http.post(
             self._path(season_key, f"/renewal-offers/{quote(offer_id)}/resend")
         )
@@ -3671,7 +3704,7 @@ class Orders:
     def resend_event_order_tickets(
         self, event_key: str, order_id: str, email: str | None = None
     ) -> Any:
-        """Email an event order's tickets again. Sent once, never retried automatically."""
+        """Email an event order's tickets again. Sent once."""
         body = _fields((("email", email),))
         return self._http.post(
             f"/v1/events/{quote(event_key)}/orders/{quote(order_id)}/resend",

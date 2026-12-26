@@ -321,7 +321,7 @@ class TestErrors:
             sdk.inventory.hold_best_available("ev_1", qty=4)
         assert caught.value.is_sold_out
 
-    def test_rate_limit_header_precedence_and_unsafe_single_attempt(self) -> None:
+    def test_rate_limit_header_precedence(self) -> None:
         response_body = {
             "code": "rate_budget_exhausted",
             "error": "rate_limited",
@@ -331,7 +331,7 @@ class TestErrors:
             "status": 429,
             "body": response_body,
             "headers": {"Retry-After": "7", "X-Request-ID": "req_rate_1"},
-        }])
+        }], max_retries=1)
 
         with pytest.raises(SeatLayerRateLimitError) as caught:
             sdk.inventory.hold("ev_1", labels=["A-1"])
@@ -417,30 +417,26 @@ class TestRetry:
             )
         assert len(release_calls) == 1
 
-    def test_booking_mutations_are_single_attempt_even_with_a_supplied_key(self) -> None:
+    def test_a_failed_booking_goes_out_again_as_it_was(self) -> None:
         sdk, calls = make_client([
             {"status": 500, "body": {"error": "internal"}},
+            {"status": 200, "body": {"ok": True, "booked": ["A-1"]}},
             {"status": 500, "body": {"error": "internal"}},
+            {"status": 200, "body": {"ok": True, "booked": ["A-2"]}},
         ])
 
-        with pytest.raises(SeatLayerError):
-            sdk.inventory.book(
-                "ev_1",
-                labels=["A-1"],
-                booking_ref="order-1",
-                idempotency_key="manual-book-1",
-            )
-        with pytest.raises(SeatLayerError):
-            sdk.inventory.box_office_book(
-                "ev_1",
-                labels=["A-2"],
-                booking_ref="order-2",
-                idempotency_key="manual-box-1",
-            )
+        sdk.inventory.book(
+            "ev_1", labels=["A-1"], booking_ref="order-1", idempotency_key="manual-book-1"
+        )
+        sdk.inventory.box_office_book(
+            "ev_1", labels=["A-2"], booking_ref="order-2", idempotency_key="manual-box-1"
+        )
 
-        assert len(calls) == 2
-        assert calls[0].get_header("Idempotency-key") == "manual-book-1"
-        assert calls[1].get_header("Idempotency-key") == "manual-box-1"
+        assert calls[0].data == calls[1].data
+        assert calls[2].data == calls[3].data
+        assert [call.get_header("Idempotency-key") for call in calls] == [
+            "manual-book-1", "manual-book-1", "manual-box-1", "manual-box-1",
+        ]
 
     def test_raw_mutation_is_single_attempt(self) -> None:
         sdk, calls = make_client([{"status": 500, "body": {"error": "internal"}}])
@@ -649,7 +645,9 @@ class TestChannels:
             ignore_channel_restrictions=False,
             reason="partner order",
         )
-        assert json.loads(calls[0].data) == {
+        body = json.loads(calls[0].data)
+        assert body.pop("idempotencyKey")
+        assert body == {
             "labels": ["A-1"],
             "channelIds": ["chn_partner"],
             "ignoreChannelRestrictions": False,

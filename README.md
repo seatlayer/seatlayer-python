@@ -42,6 +42,16 @@ pip install seatlayer
 
 Requires Python 3.10 or newer. No runtime dependencies.
 
+### Versions
+
+From 1.0.0 on, a 1.x update can add calls, options and answer fields, but it never removes or
+renames one, so your code keeps working. An update may drop a Python version that its makers no
+longer support.
+
+**Coming from 0.x?** Put `seatlayer>=1.0,<2` in your requirements. A range such as `~=0.13` does not
+reach it. The [changelog](https://github.com/seatlayer/seatlayer-python/blob/main/CHANGELOG.md) says
+what to check in your code.
+
 ## Quick start
 
 ```python

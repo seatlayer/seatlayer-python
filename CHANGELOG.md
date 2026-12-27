@@ -1,7 +1,11 @@
 # Changelog
 
-## 0.14.0 (unreleased)
+## 1.0.0 (unreleased)
 
+- The first stable version. From here on, a 1.x update can add calls, options and answer fields,
+  but it never removes or renames one.
+- Coming from 0.13.0, your code needs no change. From an older version, read the notes of the
+  versions in between.
 - New: ten calls for the sales channels of a season, which keep the same seats on every date for
   members, a sponsor or your own shop. `seasons.create_season_channel` makes one,
   `seasons.update_season_channel_assignments` gives it seats, and

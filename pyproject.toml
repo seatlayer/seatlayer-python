@@ -8,7 +8,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "seatlayer"
-version = "0.14.0"
+version = "1.0.0"
 description = "Official Python server SDK for the SeatLayer reserved-seating API: seating charts, seat maps, events, holds, seat booking and webhooks."
 readme = "README.md"
 license = "MIT"
@@ -18,7 +18,7 @@ authors = [{ name = "SeatLayer", email = "hello@seatlayer.io" }]
 maintainers = [{ name = "SeatLayer", email = "hello@seatlayer.io" }]
 keywords = ["seatlayer", "seating-chart", "seat-map", "reserved-seating", "seat-booking", "ticketing", "event-ticketing", "box-office", "server-sdk", "python"]
 classifiers = [
-  "Development Status :: 4 - Beta",
+  "Development Status :: 5 - Production/Stable",
   "Intended Audience :: Developers",
   "Operating System :: OS Independent",
   "Programming Language :: Python :: 3",
